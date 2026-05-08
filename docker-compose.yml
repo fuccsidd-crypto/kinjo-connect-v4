@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kinjo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kinjo
+      POSTGRES_PASSWORD: kinjo
+      POSTGRES_DB: kinjo
+    ports:
+      - "5432:5432"
+    volumes:
+      - kinjo-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kinjo -d kinjo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  kinjo-pgdata:

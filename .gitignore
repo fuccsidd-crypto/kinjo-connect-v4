@@ -1,0 +1,11 @@
+node_modules/
+.next/
+.env
+.env.local
+*.log
+dist/
+.vercel
+.DS_Store
+coverage/
+prisma/migrations/dev.db*
+.turbo/

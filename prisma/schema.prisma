@@ -1,0 +1,479 @@
+// Kinjo Connect V4 — Phase 0 schema
+// Read top-to-bottom: enums, auth tables, domain tables, trust/safety tables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  CUSTOMER
+  PROVIDER
+  ADMIN
+  MODERATOR
+  SUPPORT
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum ProviderVerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum RequestStatus {
+  OPEN
+  MATCHED
+  CLOSED
+  EXPIRED
+}
+
+enum ConversationStatus {
+  ACTIVE
+  ARCHIVED
+  BLOCKED
+}
+
+enum BookingStatus {
+  PENDING
+  ACCEPTED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  DISPUTED
+}
+
+enum VouchSource {
+  BOOKING
+  NEIGHBOR
+  ADMIN_IMPORT
+  LEGACY_SEED
+}
+
+enum ReportTargetType {
+  USER
+  PROVIDER
+  MESSAGE
+  CONVERSATION
+}
+
+enum ReportStatus {
+  OPEN
+  REVIEWING
+  RESOLVED
+  DISMISSED
+  ACTION_TAKEN
+}
+
+enum DataSource {
+  REAL
+  SEED
+  IMPORTED
+}
+
+// ─── Auth tables (Better Auth) ──────────────────────────────────────────────
+
+model User {
+  id                String     @id @default(cuid())
+  email             String     @unique
+  emailVerified     Boolean    @default(false)
+  name              String?
+  image             String?
+  displayName       String?
+  preferredLanguage String     @default("ja")
+  phone             String?
+  phoneVerified     Boolean    @default(false)
+  status            UserStatus @default(ACTIVE)
+  // Stripe placeholder — no logic in Phase 0.
+  stripeCustomerId  String?
+  source            DataSource @default(REAL)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  roles                    UserRoleAssignment[]
+  sessions                 Session[]
+  accounts                 Account[]
+  providerProfile          Provider?
+  customerRequests         Request[]            @relation("CustomerRequests")
+  conversationsAsCustomer  Conversation[]       @relation("ConversationsCustomer")
+  messagesSent             Message[]
+  vouchesGiven             Vouch[]              @relation("VouchesGiven")
+  reviewsGiven             Review[]             @relation("ReviewsGiven")
+  reportsFiled             Report[]             @relation("ReportsFiled")
+  blocksMade               Block[]              @relation("BlocksMade")
+  blocksReceived           Block[]              @relation("BlocksReceived")
+  auditLogs                AuditLog[]
+
+  @@index([status])
+  @@map("users")
+}
+
+model UserRoleAssignment {
+  id        String   @id @default(cuid())
+  userId    String
+  role      UserRole
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role])
+  @@index([role])
+  @@map("user_roles")
+}
+
+model Session {
+  id        String   @id
+  userId    String
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id
+  userId                String
+  accountId             String
+  providerId            String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verifications")
+}
+
+// ─── Domain ─────────────────────────────────────────────────────────────────
+
+model Category {
+  id      String @id @default(cuid())
+  slug    String @unique
+  labelJa String
+  labelEn String
+  icon    String
+
+  providerSkills ProviderSkill[]
+  requests       Request[]
+
+  @@map("categories")
+}
+
+model Provider {
+  id                 String                     @id @default(cuid())
+  userId             String                     @unique
+  displayName        String
+  displayNameJa      String?
+  originCountry      String?
+  bio                String?
+  hourlyRate         Int // whole yen
+  verificationStatus ProviderVerificationStatus @default(UNVERIFIED)
+  responseTimeAvgMin Int?
+  completedJobsCount Int                        @default(0)
+  videoIntroUrl      String?
+  // Stripe placeholder — no logic in Phase 0.
+  stripeAccountId    String?
+  source             DataSource                 @default(REAL)
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skills          ProviderSkill[]
+  serviceAreas    ServiceArea[]
+  languages       ProviderLanguage[]
+  conversations   Conversation[]
+  bookings        Booking[]
+  vouchesReceived Vouch[]
+  reviewsReceived Review[]
+
+  @@index([verificationStatus])
+  @@map("providers")
+}
+
+model ProviderSkill {
+  id           String  @id @default(cuid())
+  providerId   String
+  categoryId   String
+  skillLabelJa String
+  skillLabelEn String?
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@index([providerId, categoryId])
+  @@map("provider_skills")
+}
+
+model ProviderLanguage {
+  id         String  @id @default(cuid())
+  providerId String
+  language   String  // BCP47-ish: ja, en, tl, vi, si, hi, zh, ko, pt
+  level      String? // native | fluent | conversational
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, language])
+  @@index([language])
+  @@map("provider_languages")
+}
+
+model ServiceArea {
+  id         String  @id @default(cuid())
+  providerId String
+  prefecture String
+  city       String
+  // Geo: nullable in Phase 0; required for distance ranking later.
+  lat        Float?
+  lng        Float?
+  radiusKm   Float?
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([prefecture, city])
+  @@map("service_areas")
+}
+
+model Request {
+  id            String        @id @default(cuid())
+  customerId    String
+  categoryId    String
+  description   String
+  // Coarse area (city/ward only). Full address only after BookingStatus >= ACCEPTED.
+  addressArea   String
+  preferredTime DateTime?
+  status        RequestStatus @default(OPEN)
+  source        DataSource    @default(REAL)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  customer      User           @relation("CustomerRequests", fields: [customerId], references: [id])
+  category      Category       @relation(fields: [categoryId], references: [id])
+  conversations Conversation[]
+  bookings      Booking[]
+
+  @@index([status])
+  @@index([categoryId, status])
+  @@map("requests")
+}
+
+model Conversation {
+  id         String             @id @default(cuid())
+  requestId  String?
+  customerId String
+  providerId String
+  status     ConversationStatus @default(ACTIVE)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  request  Request?  @relation(fields: [requestId], references: [id])
+  customer User      @relation("ConversationsCustomer", fields: [customerId], references: [id])
+  provider Provider  @relation(fields: [providerId], references: [id])
+  messages Message[]
+
+  @@index([customerId])
+  @@index([providerId])
+  @@index([requestId])
+  @@map("conversations")
+}
+
+model Message {
+  id               String   @id @default(cuid())
+  conversationId   String
+  senderId         String
+  body             String
+  // Optional declared/detected source language (BCP47-ish).
+  sourceLanguage   String?
+  // Whether redaction was applied to the body before storage. Phase 0 stores
+  // the raw body and applies redaction only at translation time; this flag is
+  // schema-ready for future redact-at-write modes.
+  redactionApplied Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  conversation Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User                 @relation(fields: [senderId], references: [id])
+  translations MessageTranslation[]
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+  @@map("messages")
+}
+
+// First-class translation cache. (message_id, target) is the cache key.
+// `target` is a free string so やさしい日本語 ("ja-simple") fits without migration.
+model MessageTranslation {
+  id             String   @id @default(cuid())
+  messageId      String
+  target         String
+  translatedBody String
+  provider       String   // "anthropic"
+  modelUsed      String?
+  confidence     Float?   // 0..1, optional self-rated by model
+  // True when source body was redacted before translation.
+  redactionApplied Boolean @default(false)
+  createdAt      DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, target])
+  @@index([target])
+  @@map("message_translations")
+}
+
+// ─── Trust & Safety ─────────────────────────────────────────────────────────
+
+model Vouch {
+  id            String      @id @default(cuid())
+  providerId    String
+  voucherUserId String
+  source        VouchSource
+  weight        Int         @default(1)
+  note          String?
+  createdAt     DateTime    @default(now())
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  voucher  User     @relation("VouchesGiven", fields: [voucherUserId], references: [id])
+
+  // One vouch per (provider, voucher).
+  @@unique([providerId, voucherUserId])
+  @@index([providerId])
+  @@map("vouches")
+}
+
+model Review {
+  id         String   @id @default(cuid())
+  providerId String
+  customerId String
+  bookingId  String   @unique // one review per booking
+  rating     Int      // 1..5 (validated at app layer)
+  comment    String?
+  createdAt  DateTime @default(now())
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  customer User     @relation("ReviewsGiven", fields: [customerId], references: [id])
+  booking  Booking  @relation(fields: [bookingId], references: [id])
+
+  @@index([providerId])
+  @@map("reviews")
+}
+
+model Booking {
+  id             String        @id @default(cuid())
+  requestId      String
+  providerId     String
+  scheduledStart DateTime?
+  scheduledEnd   DateTime?
+  quotedPrice    Int?
+  status         BookingStatus @default(PENDING)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  request  Request  @relation(fields: [requestId], references: [id])
+  provider Provider @relation(fields: [providerId], references: [id])
+  review   Review?
+  payment  Payment?
+
+  @@index([status])
+  @@index([providerId, status])
+  @@map("bookings")
+}
+
+model Payment {
+  // Schema kept for future Stripe Connect — no logic in Phase 0.
+  id                    String   @id @default(cuid())
+  bookingId             String   @unique
+  stripePaymentIntentId String?
+  amount                Int
+  platformFee           Int      @default(0)
+  payoutStatus          String?
+  createdAt             DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+
+  @@map("payments")
+}
+
+model Report {
+  id         String           @id @default(cuid())
+  reporterId String
+  targetType ReportTargetType
+  targetId   String
+  reason     String
+  status     ReportStatus     @default(OPEN)
+  notes      String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  reporter User @relation("ReportsFiled", fields: [reporterId], references: [id])
+
+  @@index([targetType, targetId])
+  @@index([status])
+  @@map("reports")
+}
+
+model Block {
+  id        String   @id @default(cuid())
+  blockerId String
+  blockedId String
+  reason    String?
+  createdAt DateTime @default(now())
+
+  blocker User @relation("BlocksMade", fields: [blockerId], references: [id])
+  blocked User @relation("BlocksReceived", fields: [blockedId], references: [id])
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("blocks")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  // Free-form JSON. Do NOT store raw message body here — log message_id only.
+  metadata  Json
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([action, createdAt])
+  @@index([userId, createdAt])
+  @@map("audit_logs")
+}
