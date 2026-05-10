@@ -28,7 +28,24 @@ describe("redactForTranslation", () => {
   it("redacts kanji chōme/banchi addresses when locked", () => {
     const r = redactForTranslation("三丁目2番1号にお越しください", LOCKED);
     expect(r.body).toContain("[REDACTED:ADDRESS]");
+    expect(r.body).not.toContain("三丁目");
     expect(r.counts.address).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each([
+    "三丁目2番1号",
+    "三丁目二番一号",
+    "3丁目2番1号",
+    "1丁目2番3号",
+  ])("redacts kanji/mixed address form %s when locked", (form) => {
+    const r = redactForTranslation(`住所は${form}です`, LOCKED);
+    expect(r.body).toContain("[REDACTED:ADDRESS]");
+    expect(r.counts.address).toBeGreaterThanOrEqual(1);
+  });
+
+  it("redacts numeric 1-2-3 form when locked", () => {
+    const r = redactForTranslation("1-2-3 にお越しください", LOCKED);
+    expect(r.body).toContain("[REDACTED:ADDRESS]");
   });
 
   it("does NOT redact addresses when sharing is unlocked (post-acceptance)", () => {

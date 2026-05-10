@@ -8,19 +8,27 @@
 //   5. cache       — SELECT MessageTranslation by (messageId, target). Hit → return.
 //   6. ratelimit   — per-user daily; tier from user_roles.
 //   7. cost cap    — org-wide daily USD cap; cache-only fallback when hit.
-//   8. provider    — call Claude with cached system prompt.
+//   8. provider    — call Claude (prompt caching disabled in Phase 0).
 //   9. persist     — INSERT MessageTranslation.
 //  10. audit       — INSERT AuditLog row.
 //  11. respond     — structured JSON (see types/translate.ts).
 //
 // Failure paths return structured TranslateErrorResponse with appropriate
-// HTTP status. Never console.error and return a vague string.
+// HTTP status. Provider failures are categorized into specific internal
+// codes and logged to the server console with safe diagnostics — no API
+// key, no raw user body (only redacted preview, dev only).
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { env } from "@/lib/env";
 import { requireUser, requireMessageAccess, AuthError } from "@/lib/auth-helpers";
 import { redactForTranslation } from "@/lib/ai/redact";
-import { callTranslationModel } from "@/lib/ai/translate";
+import {
+  callTranslationModel,
+  readTranslationFailure,
+  PROMPT_CACHING_ENABLED,
+  type TranslationFailure,
+} from "@/lib/ai/translate";
 import {
   checkAndConsume,
   costGuardrailRecord,
@@ -29,7 +37,7 @@ import {
 } from "@/lib/ratelimit";
 import { audit } from "@/lib/audit";
 import { UserRole, BookingStatus } from "@prisma/client";
-import type { TranslateResponse, TranslateErrorResponse } from "@/types/translate";
+import type { TranslateResponse, TranslateErrorResponse, TranslateErrorCode } from "@/types/translate";
 
 function err(
   status: number,
@@ -64,6 +72,69 @@ async function isAddressSharingUnlocked(conversationId: string): Promise<boolean
     select: { id: true },
   });
   return Boolean(booking);
+}
+
+// Safe-diagnostic logger. Never logs the API key, full message body, or
+// caller identifiers tied to PII. Redacted body preview is dev-only.
+function logFailure(
+  failure: TranslationFailure,
+  ctx: {
+    userId: string;
+    messageId: string;
+    target: string;
+    redactionApplied: boolean;
+    redactedBodyPreview: string;
+  },
+) {
+  const payload = {
+    provider: "anthropic",
+    model: env.TRANSLATE_MODEL,
+    hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
+    anthropicKeyLength: env.ANTHROPIC_API_KEY?.length ?? 0,
+    promptCachingEnabled: PROMPT_CACHING_ENABLED,
+    phase: failure.phase,
+    code: failure.code,
+    status: failure.status,
+    providerErrorType: failure.providerErrorType,
+    providerErrorMessage: failure.providerErrorMessage,
+    target: ctx.target,
+    redactionApplied: ctx.redactionApplied,
+    // Dev-only: redacted preview helps diagnose "why is the model rejecting
+    // this body" without leaking the original message.
+    ...(env.NODE_ENV === "development"
+      ? { redactedBodyPreview: ctx.redactedBodyPreview.slice(0, 120) }
+      : {}),
+  };
+  // eslint-disable-next-line no-console
+  console.error("translate.failure", payload);
+}
+
+// Maps internal failure codes to HTTP status + human-readable message.
+// Clients see the code; UI groups them under "translation unavailable".
+function failureToResponse(failure: TranslationFailure): {
+  status: number;
+  body: TranslateErrorResponse;
+} {
+  const codeMap: Record<TranslationFailure["code"], TranslateErrorCode> = {
+    provider_auth_failed: "provider_auth_failed",
+    provider_billing_failed: "provider_billing_failed",
+    provider_model_unavailable: "provider_model_unavailable",
+    provider_request_invalid: "provider_request_invalid",
+    translation_parse_failed: "translation_parse_failed",
+    provider_failed: "provider_failed",
+  };
+  const messages: Record<TranslationFailure["code"], string> = {
+    provider_auth_failed: "Translation provider rejected the request (auth). Check ANTHROPIC_API_KEY.",
+    provider_billing_failed: "Translation provider rejected the request (billing/credits).",
+    provider_model_unavailable: `Translation model "${env.TRANSLATE_MODEL}" is unavailable. Check TRANSLATE_MODEL.`,
+    provider_request_invalid: "Translation request shape was rejected by the provider (likely a bug).",
+    translation_parse_failed: "Translation provider returned an unparseable response.",
+    provider_failed: "Translation provider failed. Please try again shortly.",
+  };
+  return {
+    status: 502,
+    body: { error: codeMap[failure.code], message: messages[failure.code] },
+  };
 }
 
 export async function POST(req: Request) {
@@ -106,7 +177,7 @@ export async function POST(req: Request) {
         userId: user.id,
         metadata: { messageId, reason: e.message, status: e.status },
       });
-      const code = e.status === 404 ? "not_found" : "forbidden";
+      const code: TranslateErrorCode = e.status === 404 ? "not_found" : "forbidden";
       return err(e.status, { error: code, message: e.message });
     }
     throw e;
@@ -186,6 +257,21 @@ export async function POST(req: Request) {
   const addressSharingUnlocked = await isAddressSharingUnlocked(conversation.id);
   const redaction = redactForTranslation(message.body, { addressSharingUnlocked });
 
+  // Dev-only precall diagnostic. Off in test/production.
+  if (env.NODE_ENV === "development") {
+    // eslint-disable-next-line no-console
+    console.log("translate.precall", {
+      hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
+      anthropicKeyLength: env.ANTHROPIC_API_KEY?.length ?? 0,
+      model: env.TRANSLATE_MODEL,
+      target,
+      redactionApplied: redaction.applied,
+      redactedBodyLength: redaction.body.length,
+      redactedBodyPreview: redaction.body.slice(0, 120),
+      promptCachingEnabled: PROMPT_CACHING_ENABLED,
+    });
+  }
+
   // 8. provider call
   let provided;
   try {
@@ -194,15 +280,34 @@ export async function POST(req: Request) {
       target,
     });
   } catch (e) {
+    const failure = readTranslationFailure(e) ?? {
+      phase: "provider_call" as const,
+      code: "provider_failed" as const,
+      status: null,
+      providerErrorType: null,
+      providerErrorMessage: e instanceof Error ? e.message : String(e),
+    };
+    logFailure(failure, {
+      userId: user.id,
+      messageId,
+      target,
+      redactionApplied: redaction.applied,
+      redactedBodyPreview: redaction.body,
+    });
     await audit({
       action: "translate.provider_error",
       userId: user.id,
-      metadata: { messageId, target, error: String(e) },
+      metadata: {
+        messageId,
+        target,
+        phase: failure.phase,
+        code: failure.code,
+        status: failure.status,
+        providerErrorType: failure.providerErrorType,
+      },
     });
-    return err(502, {
-      error: "provider_error",
-      message: "Translation provider failed. Please try again shortly.",
-    });
+    const out = failureToResponse(failure);
+    return err(out.status, out.body);
   }
 
   // 9. persist
