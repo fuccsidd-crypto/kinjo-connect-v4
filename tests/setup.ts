@@ -1,12 +1,12 @@
-// Vitest global setup. We don't hit a real database in unit tests; the
-// translate-route tests mock prisma + the AI provider to keep tests
-// deterministic and runnable in any environment (no Postgres required).
+// Vitest global setup. Tests don't hit a real database; the route tests
+// mock prisma + auth so they're deterministic and runnable anywhere.
 //
-// Phase 1+: add a separate `tests/integration/` suite that does require a
-// running test database (via docker-compose) and exercises real Prisma queries.
+// Default provider for tests is `mock` so suites that exercise the real
+// dispatcher don't need credits.
 
 process.env.DATABASE_URL ||= "postgresql://test:test@localhost:5432/test";
 process.env.AUTH_SECRET ||= "test-secret-min-32-chars-x".repeat(2);
 process.env.APP_URL ||= "http://localhost:3000";
+process.env.TRANSLATION_PROVIDER ||= "mock";
 process.env.ANTHROPIC_API_KEY ||= "test-key";
 process.env.NODE_ENV = "test";

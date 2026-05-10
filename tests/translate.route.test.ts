@@ -8,8 +8,18 @@
 //   - cache miss → calls provider, persists row, audit row recorded
 //   - rate limited → 429
 //   - cost capped → 503 on cache miss; cache hits still served
+//
+// Provider context: this file pins TRANSLATION_PROVIDER=anthropic via a
+// hoisted env override so the cost-cap assertion is meaningful (the route
+// skips the cost cap when the configured provider is `mock`). Mock-provider
+// behavior is covered separately in tests/translate.providers.test.ts.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.hoisted(() => {
+  process.env.TRANSLATION_PROVIDER = "anthropic";
+  process.env.ANTHROPIC_API_KEY ||= "test-key";
+});
 
 // ─── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -102,6 +112,7 @@ vi.mock("../src/lib/ai/translate", () => ({
   callTranslationModel: async (opts: { body: string; target: string }) => {
     aiCalls.push(opts);
     return {
+      provider: "anthropic" as const,
       translation: `EN(${opts.body})`,
       sourceLanguage: "ja",
       confidence: 0.9,
@@ -111,6 +122,8 @@ vi.mock("../src/lib/ai/translate", () => ({
       outputTokens: 50,
     };
   },
+  readTranslationFailure: () => null,
+  PROMPT_CACHING_ENABLED: false,
 }));
 
 import { POST } from "../src/app/api/translate/route";
@@ -170,6 +183,7 @@ describe("POST /api/translate", () => {
       modelUsed: "claude-haiku-4-5-20251001",
       confidence: 0.95,
       redactionApplied: false,
+      provider: "anthropic",
     };
     const res = await POST(makeReq({ messageId: "msg-1", target: "en" }));
     expect(res.status).toBe(200);
@@ -221,6 +235,7 @@ describe("POST /api/translate", () => {
       modelUsed: "claude-haiku-4-5-20251001",
       confidence: 0.9,
       redactionApplied: false,
+      provider: "anthropic",
     };
     const res = await POST(makeReq({ messageId: "msg-1", target: "en" }));
     expect(res.status).toBe(200);

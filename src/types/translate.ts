@@ -2,23 +2,23 @@
 // on this type, not on raw strings or status codes alone. New fields can be
 // added; existing fields never change meaning.
 
+export type TranslateProviderName = "mock" | "anthropic" | "libretranslate";
+
 export type TranslateResponse = {
   translation: string;
   sourceLanguage: string;
   target: string;
-  provider: "anthropic";
+  // Which provider produced this translation. `null` means no translation
+  // was performed (same-language short-circuit).
+  provider: TranslateProviderName | null;
   modelUsed: string | null;
   fromCache: boolean;
   confidence: number | null;
   redactionApplied: boolean;
-  // Optional human-readable warning, e.g. low-confidence or redaction notice.
+  // Optional human-readable warning, e.g. low-confidence or mock-mode notice.
   warning: string | null;
 };
 
-// Categorized error shapes. Specific provider failures get their own code so
-// dev diagnostics can tell auth from billing from model-unavailable, but all
-// of them are surfaced as 502 to the client and the UI groups them under
-// "translation unavailable".
 export type TranslateErrorCode =
   | "unauthorized"
   | "forbidden"

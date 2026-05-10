@@ -8,15 +8,12 @@
 //   5. cache       — SELECT MessageTranslation by (messageId, target). Hit → return.
 //   6. ratelimit   — per-user daily; tier from user_roles.
 //   7. cost cap    — org-wide daily USD cap; cache-only fallback when hit.
-//   8. provider    — call Claude (prompt caching disabled in Phase 0).
-//   9. persist     — INSERT MessageTranslation.
-//  10. audit       — INSERT AuditLog row.
+//                    Skipped entirely when the configured provider is `mock`
+//                    (no real cost is incurred).
+//   8. provider    — dispatch to mock or anthropic adapter.
+//   9. persist     — INSERT MessageTranslation with the actual provider used.
+//  10. audit       — INSERT AuditLog row, including provider name.
 //  11. respond     — structured JSON (see types/translate.ts).
-//
-// Failure paths return structured TranslateErrorResponse with appropriate
-// HTTP status. Provider failures are categorized into specific internal
-// codes and logged to the server console with safe diagnostics — no API
-// key, no raw user body (only redacted preview, dev only).
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -37,7 +34,12 @@ import {
 } from "@/lib/ratelimit";
 import { audit } from "@/lib/audit";
 import { UserRole, BookingStatus } from "@prisma/client";
-import type { TranslateResponse, TranslateErrorResponse, TranslateErrorCode } from "@/types/translate";
+import type {
+  TranslateResponse,
+  TranslateErrorResponse,
+  TranslateErrorCode,
+  TranslateProviderName,
+} from "@/types/translate";
 
 function err(
   status: number,
@@ -74,8 +76,6 @@ async function isAddressSharingUnlocked(conversationId: string): Promise<boolean
   return Boolean(booking);
 }
 
-// Safe-diagnostic logger. Never logs the API key, full message body, or
-// caller identifiers tied to PII. Redacted body preview is dev-only.
 function logFailure(
   failure: TranslationFailure,
   ctx: {
@@ -87,8 +87,8 @@ function logFailure(
   },
 ) {
   const payload = {
-    provider: "anthropic",
-    model: env.TRANSLATE_MODEL,
+    provider: env.TRANSLATION_PROVIDER,
+    model: env.ANTHROPIC_MODEL,
     hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
     anthropicKeyLength: env.ANTHROPIC_API_KEY?.length ?? 0,
     promptCachingEnabled: PROMPT_CACHING_ENABLED,
@@ -99,8 +99,6 @@ function logFailure(
     providerErrorMessage: failure.providerErrorMessage,
     target: ctx.target,
     redactionApplied: ctx.redactionApplied,
-    // Dev-only: redacted preview helps diagnose "why is the model rejecting
-    // this body" without leaking the original message.
     ...(env.NODE_ENV === "development"
       ? { redactedBodyPreview: ctx.redactedBodyPreview.slice(0, 120) }
       : {}),
@@ -109,8 +107,6 @@ function logFailure(
   console.error("translate.failure", payload);
 }
 
-// Maps internal failure codes to HTTP status + human-readable message.
-// Clients see the code; UI groups them under "translation unavailable".
 function failureToResponse(failure: TranslationFailure): {
   status: number;
   body: TranslateErrorResponse;
@@ -125,8 +121,9 @@ function failureToResponse(failure: TranslationFailure): {
   };
   const messages: Record<TranslationFailure["code"], string> = {
     provider_auth_failed: "Translation provider rejected the request (auth). Check ANTHROPIC_API_KEY.",
-    provider_billing_failed: "Translation provider rejected the request (billing/credits).",
-    provider_model_unavailable: `Translation model "${env.TRANSLATE_MODEL}" is unavailable. Check TRANSLATE_MODEL.`,
+    provider_billing_failed:
+      "Translation provider rejected the request (billing/credits). For local dev set TRANSLATION_PROVIDER=mock.",
+    provider_model_unavailable: `Translation model "${env.ANTHROPIC_MODEL}" is unavailable. Check ANTHROPIC_MODEL.`,
     provider_request_invalid: "Translation request shape was rejected by the provider (likely a bug).",
     translation_parse_failed: "Translation provider returned an unparseable response.",
     provider_failed: "Translation provider failed. Please try again shortly.",
@@ -184,13 +181,13 @@ export async function POST(req: Request) {
   }
   const { message, conversation } = access;
 
-  // Skip translating to the same language we already detected.
+  // Same-language short-circuit.
   if (message.sourceLanguage && message.sourceLanguage === target) {
     const sameLangResp: TranslateResponse = {
       translation: message.body,
       sourceLanguage: message.sourceLanguage,
       target,
-      provider: "anthropic",
+      provider: null,
       modelUsed: null,
       fromCache: false,
       confidence: 1,
@@ -200,7 +197,7 @@ export async function POST(req: Request) {
     return NextResponse.json(sameLangResp);
   }
 
-  // 5. cache lookup (early — even cost-capped requests can serve cache hits)
+  // 5. cache lookup (early — even cost-capped requests can serve cache hits).
   const cached = await prisma.messageTranslation.findUnique({
     where: { messageId_target: { messageId, target } },
   });
@@ -208,13 +205,13 @@ export async function POST(req: Request) {
     await audit({
       action: "translate.cache_hit",
       userId: user.id,
-      metadata: { messageId, target, modelUsed: cached.modelUsed },
+      metadata: { messageId, target, modelUsed: cached.modelUsed, provider: cached.provider },
     });
     const resp: TranslateResponse = {
       translation: cached.translatedBody,
       sourceLanguage: message.sourceLanguage ?? "und",
       target,
-      provider: "anthropic",
+      provider: (cached.provider as TranslateProviderName | null) ?? null,
       modelUsed: cached.modelUsed,
       fromCache: true,
       confidence: cached.confidence,
@@ -224,7 +221,7 @@ export async function POST(req: Request) {
     return NextResponse.json(resp);
   }
 
-  // 6. rate limit (cache hits don't count; only paid AI calls)
+  // 6. rate limit (cache hits don't count; only fresh calls do).
   const tier = await tierFor(user.id);
   const limit = checkAndConsume(user.id, tier);
   if (!limit.ok) {
@@ -240,30 +237,33 @@ export async function POST(req: Request) {
     });
   }
 
-  // 7. org-wide cost cap
-  if (costGuardrailRemaining() <= 0) {
+  // 7. org-wide cost cap. SKIPPED for mock provider — no real cost incurred.
+  const costApplies = env.TRANSLATION_PROVIDER !== "mock";
+  if (costApplies && costGuardrailRemaining() <= 0) {
     await audit({
       action: "translate.cost_capped",
       userId: user.id,
-      metadata: { messageId, target },
+      metadata: { messageId, target, provider: env.TRANSLATION_PROVIDER },
     });
     return err(503, {
       error: "cost_capped",
-      message: "Translation temporarily unavailable. Daily cost cap reached; cache hits remain available.",
+      message:
+        "Translation temporarily unavailable. Daily cost cap reached; cache hits remain available.",
     });
   }
 
-  // 4. redact (after cache + rate-limit so we don't waste work for a cache hit)
+  // 4. redact (after cache + rate-limit so we don't waste work for a cache hit).
   const addressSharingUnlocked = await isAddressSharingUnlocked(conversation.id);
   const redaction = redactForTranslation(message.body, { addressSharingUnlocked });
 
-  // Dev-only precall diagnostic. Off in test/production.
+  // Dev-only precall diagnostic.
   if (env.NODE_ENV === "development") {
     // eslint-disable-next-line no-console
     console.log("translate.precall", {
+      provider: env.TRANSLATION_PROVIDER,
       hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
       anthropicKeyLength: env.ANTHROPIC_API_KEY?.length ?? 0,
-      model: env.TRANSLATE_MODEL,
+      model: env.ANTHROPIC_MODEL,
       target,
       redactionApplied: redaction.applied,
       redactedBodyLength: redaction.body.length,
@@ -272,7 +272,7 @@ export async function POST(req: Request) {
     });
   }
 
-  // 8. provider call
+  // 8. provider call.
   let provided;
   try {
     provided = await callTranslationModel({
@@ -300,6 +300,7 @@ export async function POST(req: Request) {
       metadata: {
         messageId,
         target,
+        provider: env.TRANSLATION_PROVIDER,
         phase: failure.phase,
         code: failure.code,
         status: failure.status,
@@ -310,31 +311,34 @@ export async function POST(req: Request) {
     return err(out.status, out.body);
   }
 
-  // 9. persist
+  // 9. persist.
   const stored = await prisma.messageTranslation.upsert({
     where: { messageId_target: { messageId, target } },
     create: {
       messageId,
       target,
       translatedBody: provided.translation,
-      provider: "anthropic",
+      provider: provided.provider,
       modelUsed: provided.modelUsed,
       confidence: provided.confidence,
       redactionApplied: redaction.applied,
     },
-    update: {}, // race-safe: another concurrent call already inserted
+    update: {}, // race-safe: another concurrent call already inserted.
   });
 
-  // Record cost against the daily cap.
-  costGuardrailRecord(provided.estimatedCostCents);
+  // Cost guardrail: only paid providers count against the cap.
+  if (provided.provider !== "mock") {
+    costGuardrailRecord(provided.estimatedCostCents);
+  }
 
-  // 10. audit (no raw body — only identifiers + counts)
+  // 10. audit.
   await audit({
     action: "translate.success",
     userId: user.id,
     metadata: {
       messageId,
       target,
+      provider: provided.provider,
       modelUsed: provided.modelUsed,
       inputTokens: provided.inputTokens,
       outputTokens: provided.outputTokens,
@@ -344,17 +348,19 @@ export async function POST(req: Request) {
     },
   });
 
-  // 11. respond
-  const warning =
-    provided.confidence < 0.7
-      ? "Low confidence translation. A human should double-check before relying on it."
-      : null;
+  // 11. respond.
+  let warning: string | null = null;
+  if (provided.provider === "mock") {
+    warning = "Mock provider — this is a development translation, not a real one.";
+  } else if (provided.confidence < 0.7) {
+    warning = "Low confidence translation. A human should double-check before relying on it.";
+  }
 
   const resp: TranslateResponse = {
     translation: stored.translatedBody,
     sourceLanguage: provided.sourceLanguage,
     target,
-    provider: "anthropic",
+    provider: provided.provider,
     modelUsed: stored.modelUsed,
     fromCache: false,
     confidence: stored.confidence,

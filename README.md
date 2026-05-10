@@ -9,8 +9,22 @@ This is **Phase 0**. The goal is the boring spine: an authenticated user can loa
 - **Next.js 16** (App Router, TypeScript)
 - **PostgreSQL** + **Prisma**
 - **Better Auth** with magic-link plugin
-- **Anthropic SDK** (server-side only) for translation
+- **Pluggable translation provider** (mock / anthropic), server-side only
 - **Vitest** for tests
+
+## Translation provider
+
+`/api/translate` dispatches to a provider adapter based on `TRANSLATION_PROVIDER`:
+
+| Provider | Cost | API key | Use case |
+|---|---|---|---|
+| `mock` (default) | Zero | None | Local dev, demos, CI. Returns hand-written realistic translations for the seeded demo messages and a clearly-labelled `[MOCK <target>] <body>` placeholder for everything else. |
+| `anthropic` | Per-token | `ANTHROPIC_API_KEY` | Production. Requires Anthropic **Console API credits** — note that a Claude.ai chat subscription is *separate* and does not cover API calls. |
+| `libretranslate` | — | — | Not yet implemented. |
+
+**Switching providers is one env var, no code change.** Set `TRANSLATION_PROVIDER=anthropic` (after credits are loaded) and restart. The route, auth, conversation membership check, redaction, cache, rate limit, audit log, and structured response shape are identical across providers — only the underlying call differs.
+
+The mock provider is exempt from the org-wide cost guardrail (since no real cost is incurred), but per-user rate limits still apply for parity with production.
 
 ## What's real vs. mocked vs. deferred
 
@@ -49,10 +63,10 @@ Requires Node 20+ and Docker (for Postgres).
 ```bash
 # from the project root
 cp .env.example .env
-# edit .env: set ANTHROPIC_API_KEY at minimum.
-# generate AUTH_SECRET with: openssl rand -base64 32
+# edit .env: set AUTH_SECRET (openssl rand -base64 32). ANTHROPIC_API_KEY is
+# optional unless you switch TRANSLATION_PROVIDER=anthropic.
 
-docker compose up -d           # boots Postgres on :5432
+docker compose up -d            # boots Postgres on :5432
 pnpm install                    # or npm install / yarn install
 
 pnpm prisma migrate dev         # creates tables
@@ -67,6 +81,21 @@ To sign in:
 2. Use `demo@kinjo.demo` (the seeded customer) or any other email.
 3. The magic link is **printed to the dev server's console** (Phase 0 doesn't ship a real email provider). Click it.
 4. You'll land on the home page with the seeded conversation. Click in, then press the 🌐 翻訳 button on any message.
+
+By default `TRANSLATION_PROVIDER=mock` so the translate button works immediately with zero API cost. The UI shows a "Mock provider — this is a development translation, not a real one" warning so demos don't pretend to be real translations.
+
+### Switching to Anthropic
+
+When you have Console API credits:
+
+```bash
+# in .env
+TRANSLATION_PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...
+ANTHROPIC_MODEL=claude-haiku-4-5-20251001  # or whichever you prefer
+```
+
+Restart `pnpm dev`. Provider failures are categorized in the server console with safe diagnostics — see "How `/api/translate` is protected" below.
 
 To run tests:
 
@@ -87,7 +116,12 @@ Plain English, in order:
 5. **Rate limit.** Per-user, per-day, sliding window. Free tier 50/day, providers 200/day, admin unlimited. Limits derived from `user_roles`. Limit hit → 429 with `resetAt`. Phase 0 stores the counter in process memory; one swap-point file (`lib/ratelimit.ts`) makes the Redis migration a drop-in.
 6. **Cost guardrail.** Org-wide daily USD cap. Once exhausted, the route stops calling the provider entirely and returns 503 `cost_capped` on cache misses. Cache hits still served. This is what stops a malicious or buggy client from burning money.
 7. **PII redaction.** Emails, JP postal codes, credit-card-shaped digit runs, phone numbers, and obvious chōme-banchi address forms (numeric `3-2-1` and kanji `三丁目2番1号`) are replaced with `[REDACTED:*]` tokens before the body is sent to Claude. Address tokens are kept in place when the conversation has at least one booking in `ACCEPTED+` status — staged disclosure, not a fake privacy layer. The system prompt instructs the model to preserve `[REDACTED:*]` tokens verbatim.
-8. **Provider call.** Anthropic SDK, server-side. The system prompt is sent with `cache_control: { type: "ephemeral" }` so repeat calls within ~5 minutes hit Anthropic's prompt cache tier. The model is instructed to return strict JSON `{translation, sourceLanguage, confidence}` and to preserve tone, honorifics, and personal/place names.
+8. **Provider call.** Dispatched to the adapter named by `TRANSLATION_PROVIDER`:
+   - **`mock`** — zero-cost, deterministic, no SDK call. Realistic translations for seeded bodies, labelled placeholder `[MOCK <target>] <body>` otherwise. Always preserves `[REDACTED:*]` tokens.
+   - **`anthropic`** — Anthropic SDK, server-side. The model is instructed to return strict JSON `{translation, sourceLanguage, confidence}` and to preserve tone, honorifics, and personal/place names. Errors are categorized into `provider_auth_failed`, `provider_billing_failed`, `provider_model_unavailable`, `provider_request_invalid`, `translation_parse_failed`, or `provider_failed` and logged with safe diagnostics (key length never the key, no raw body in production).
+   - **`libretranslate`** — placeholder. Returns a clear "not yet implemented" error.
+
+   Prompt caching is currently **off** for Phase 0 — re-enabled after pinning a known-good Anthropic SDK version that supports `cache_control` on system content blocks.
 9. **Persistence.** The translation is upserted into `message_translations` (race-safe). Subsequent requests for the same `(message_id, target)` hit step 4.
 10. **Audit.** A row is written to `audit_logs` with action `translate.success` (or one of the failure actions). Metadata stores the message id, target, model, token counts, estimated cost cents, redaction counts, and tier — never the raw body.
 11. **Response.** Structured `TranslateResponse` JSON. The frontend depends on the type (`src/types/translate.ts`), not on string shapes or status codes alone.
@@ -127,15 +161,21 @@ src/
     ai/
       redact.ts            ← PII redaction with staged disclosure
       prompts.ts           ← translation system prompt + ja-simple guidance
-      translate.ts         ← Anthropic SDK call with prompt caching
+      translate.ts         ← provider dispatcher (reads TRANSLATION_PROVIDER)
+      providers/
+        types.ts           ← shared TranslationProviderResult / failure shape
+        mock.ts            ← zero-cost dev provider
+        anthropic.ts       ← Anthropic SDK adapter with error categorization
   types/
     translate.ts           ← TranslateResponse, TranslateErrorResponse
 
 tests/
   setup.ts
-  redact.test.ts           ← PII redaction patterns
-  ratelimit.test.ts        ← rate-limit + cost-cap behavior
-  translate.route.test.ts  ← auth, cache, rate-limit, cost-cap end-to-end
+  redact.test.ts             ← PII redaction patterns
+  ratelimit.test.ts          ← rate-limit + cost-cap behavior
+  translate.route.test.ts    ← auth, cache, rate-limit, cost-cap (anthropic-pinned)
+  translate.providers.test.ts ← mock provider unit + route+mock e2e
+                                + Anthropic error categorization
 ```
 
 ## Honest scope notes
