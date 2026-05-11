@@ -1,0 +1,165 @@
+// Provider service — the canonical pipeline for listing and reading public
+// providers. Both `app/page.tsx` (homepage marketplace) and
+// `app/api/providers/route.ts` (HTTP) MUST go through these functions.
+//
+// Centralization rationale: if pages and APIs construct their own Prisma
+// queries the homepage and HTTP surfaces will silently drift on filter
+// behavior, sort order, trust math, and field projection. This is the
+// single source of truth.
+
+import { prisma } from "@/lib/db";
+import { buildProviderListOrderBy, buildProviderListWhere } from "./query";
+import { computeTrustScore } from "./trust";
+import {
+  serializePublicProvider,
+  serializePublicProviderProfile,
+} from "./serializers";
+import type {
+  ProviderFilters,
+  ProviderListItem,
+  ProviderProfile,
+} from "./types";
+
+// Hard cap on the trust-sort candidate scan. Trust scores must be computed
+// in memory (the formula is derived, not stored), so we bound the DB read.
+// Providers ranked outside this window may be missed — once the dataset
+// grows past this limit, denormalize trustScore onto Provider and sort in
+// SQL instead of in-process.
+export const TRUST_SORT_SCAN_LIMIT = 500;
+
+const PUBLIC_PROVIDER_SELECT = {
+  id: true,
+  displayName: true,
+  displayNameJa: true,
+  originCountry: true,
+  bio: true,
+  hourlyRate: true,
+  verificationStatus: true,
+  responseTimeAvgMin: true,
+  completedJobsCount: true,
+  videoIntroUrl: true,
+  skills: {
+    select: { skillLabelJa: true, category: { select: { slug: true } } },
+  },
+  languages: { select: { language: true } },
+  serviceAreas: { select: { prefecture: true, city: true } },
+  reviewsReceived: { select: { rating: true } },
+  _count: { select: { vouchesReceived: true, reviewsReceived: true } },
+} as const;
+
+const PUBLIC_PROFILE_SELECT = {
+  ...PUBLIC_PROVIDER_SELECT,
+  vouches: {
+    // `source` and `note` are intentionally NOT selected — internal
+    // provenance and free-text notes are not part of the public contract.
+    // See PublicVouch in lib/providers/types.ts.
+    select: {
+      id: true,
+      voucher: { select: { displayName: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  },
+} as const;
+
+// Lightweight select for trust-sort pass 1 (scoring fields only).
+const TRUST_SCORE_SELECT = {
+  id: true,
+  verificationStatus: true,
+  completedJobsCount: true,
+  reviewsReceived: { select: { rating: true } },
+  _count: { select: { vouchesReceived: true } },
+} as const;
+
+export async function listPublicProviders(
+  filters: ProviderFilters,
+): Promise<ProviderListItem[]> {
+  const where = buildProviderListWhere(filters);
+  const orderBy = buildProviderListOrderBy(filters.sort);
+
+  if (filters.sort === "trust") {
+    // Two-pass bounded trust sort.
+    //
+    // Pass 1: fetch up to TRUST_SORT_SCAN_LIMIT candidates using only the
+    // fields needed to compute trust scores. Score and rank in memory, then
+    // slice to the requested page size to get the final set of IDs.
+    //
+    // `orderBy` here is the trust hint (completedJobsCount desc, id asc) from
+    // buildProviderListOrderBy("trust"). This keeps the scan window
+    // deterministic: with take + no orderBy the DB can return an arbitrary
+    // 500, so two identical requests could return different result sets.
+    //
+    // Pass 2: fetch the full public payload for only those IDs, then
+    // re-sort to restore trust order (DB order is not guaranteed on an IN
+    // query).
+    const scoring = await prisma.provider.findMany({
+      where,
+      orderBy,
+      take: TRUST_SORT_SCAN_LIMIT,
+      select: TRUST_SCORE_SELECT,
+    });
+
+    const ranked = scoring
+      .map((r) => {
+        const avgRating =
+          r.reviewsReceived.length > 0
+            ? r.reviewsReceived.reduce((s, rv) => s + rv.rating, 0) /
+              r.reviewsReceived.length
+            : null;
+        return {
+          id: r.id,
+          score: computeTrustScore({
+            verificationStatus: r.verificationStatus,
+            vouchCount: r._count.vouchesReceived,
+            completedJobsCount: r.completedJobsCount,
+            avgRating,
+          }),
+          vouchCount: r._count.vouchesReceived,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.vouchCount - a.vouchCount ||
+          a.id.localeCompare(b.id),
+      );
+
+    const pageIds = ranked.slice(0, filters.limit).map((r) => r.id);
+    if (pageIds.length === 0) return [];
+
+    const rows = await prisma.provider.findMany({
+      where: { id: { in: pageIds } },
+      select: PUBLIC_PROVIDER_SELECT,
+    });
+
+    const idOrder = new Map(pageIds.map((id, i) => [id, i]));
+    rows.sort((a, b) => (idOrder.get(a.id) ?? 0) - (idOrder.get(b.id) ?? 0));
+
+    return rows.map(serializePublicProvider);
+  }
+
+  const rows = await prisma.provider.findMany({
+    where,
+    orderBy,
+    take: filters.limit,
+    select: PUBLIC_PROVIDER_SELECT,
+  });
+
+  return rows.map(serializePublicProvider);
+}
+
+export async function getPublicProviderProfile(
+  id: string,
+): Promise<ProviderProfile | null> {
+  // Defensive id validation: cuids are short. A 64-char ceiling stops
+  // pathological lookups without coupling to cuid format.
+  if (typeof id !== "string" || id.length === 0 || id.length > 64) {
+    return null;
+  }
+  const row = await prisma.provider.findUnique({
+    where: { id },
+    select: PUBLIC_PROFILE_SELECT,
+  });
+  if (!row) return null;
+  return serializePublicProviderProfile(row);
+}

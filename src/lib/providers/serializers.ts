@@ -1,0 +1,106 @@
+// Serializers — the only place a Prisma row turns into a public-facing
+// `ProviderListItem` or `ProviderProfile`.
+//
+// Why this matters: public marketplace endpoints become permanent attack
+// surfaces. Letting Prisma rows escape directly risks leaking internal
+// fields whenever the schema grows (email, phone, stripeAccountId, audit
+// metadata, etc.). All public response shaping flows through this file,
+// and tests assert that forbidden fields never appear on the output.
+//
+// Add new fields HERE deliberately. Do not return raw Prisma rows.
+
+import type { ProviderVerificationStatus } from "@prisma/client";
+import {
+  computeTrustScore,
+  TRUST_SCORE_VERSION,
+} from "./trust";
+import type {
+  ProviderListItem,
+  ProviderProfile,
+  PublicVouch,
+} from "./types";
+
+export type ProviderListRow = {
+  id: string;
+  displayName: string;
+  displayNameJa: string | null;
+  originCountry: string | null;
+  bio: string | null;
+  hourlyRate: number;
+  verificationStatus: ProviderVerificationStatus;
+  responseTimeAvgMin: number | null;
+  completedJobsCount: number;
+  videoIntroUrl: string | null;
+  skills: { skillLabelJa: string; category: { slug: string } }[];
+  languages: { language: string }[];
+  serviceAreas: { prefecture: string; city: string }[];
+  reviewsReceived: { rating: number }[];
+  _count: { vouchesReceived: number; reviewsReceived: number };
+};
+
+export type ProviderProfileRow = ProviderListRow & {
+  vouches: {
+    id: string;
+    voucher: { displayName: string | null };
+  }[];
+};
+
+function avgRatingFromRows(rows: { rating: number }[]): number | null {
+  if (rows.length === 0) return null;
+  const sum = rows.reduce((s, r) => s + r.rating, 0);
+  // Round to 1 decimal place — UI never shows raw floats.
+  return Math.round((sum / rows.length) * 10) / 10;
+}
+
+export function serializePublicProvider(p: ProviderListRow): ProviderListItem {
+  const vouchCount = p._count.vouchesReceived;
+  const reviewCount = p._count.reviewsReceived;
+  const avgRating = avgRatingFromRows(p.reviewsReceived);
+  const score = computeTrustScore({
+    verificationStatus: p.verificationStatus,
+    vouchCount,
+    completedJobsCount: p.completedJobsCount,
+    avgRating,
+  });
+  const categorySlugs = Array.from(
+    new Set(p.skills.map((s) => s.category.slug)),
+  ).sort();
+
+  return {
+    id: p.id,
+    displayName: p.displayName,
+    displayNameJa: p.displayNameJa,
+    originCountry: p.originCountry,
+    bio: p.bio,
+    hourlyRate: p.hourlyRate,
+    verificationStatus: p.verificationStatus,
+    responseTimeAvgMin: p.responseTimeAvgMin,
+    completedJobsCount: p.completedJobsCount,
+    videoIntroUrl: p.videoIntroUrl,
+    categorySlugs,
+    languages: p.languages.map((l) => l.language),
+    serviceAreas: p.serviceAreas.map((a) => ({
+      prefecture: a.prefecture,
+      city: a.city,
+    })),
+    skillsJa: p.skills.map((s) => s.skillLabelJa),
+    trust: {
+      vouchCount,
+      reviewCount,
+      avgRating,
+      score,
+      scoreVersion: TRUST_SCORE_VERSION,
+    },
+  };
+}
+
+export function serializePublicProviderProfile(
+  p: ProviderProfileRow,
+): ProviderProfile {
+  const list = serializePublicProvider(p);
+  const vouches: PublicVouch[] = p.vouches.map((v) => ({
+    id: v.id,
+    voucherDisplayName: v.voucher.displayName,
+  }));
+  return { ...list, vouches };
+}

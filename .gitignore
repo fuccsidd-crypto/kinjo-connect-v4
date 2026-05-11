@@ -9,3 +9,9 @@ dist/
 coverage/
 prisma/migrations/dev.db*
 .turbo/
+
+# Per-machine Claude Code config (auth, local skill state, etc.)
+.claude/settings.local.json
+
+# TypeScript incremental build cache
+tsconfig.tsbuildinfo

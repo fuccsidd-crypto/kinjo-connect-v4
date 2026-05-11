@@ -1,8 +1,10 @@
-# Kinjo Connect — V4 (Phase 0)
+# Kinjo Connect — V4 (Phase 1A)
 
 近所コネクト — a Japanese neighborhood-services marketplace built around a multilingual trust layer. V4 replaces the V3 prototype's frontend-only AI calls with a real auth shell, a typed Prisma schema, and a hardened server-side translation route.
 
-This is **Phase 0**. The goal is the boring spine: an authenticated user can load seeded providers, open a seeded conversation, send a message, request translation through `/api/translate`, get a cached translation on repeat requests, and have every step audited. Everything else is on the deferred list below.
+**Phase 0** built the boring spine: auth, seeded providers, seeded conversation, hardened `/api/translate` with cache/ratelimit/cost-cap/redaction, and a pluggable translation provider (`mock` default, `anthropic` when credits are loaded).
+
+**Phase 1A** (current) restores the V3 marketplace identity on top of the Phase 0 spine: DB-backed provider browsing, filtering, search, sort, profile pages, and a versioned trust score. The conversations list moved from `/` to `/messages`; the homepage is now the public marketplace. Translation, auth, and chat behavior from Phase 0 are unchanged.
 
 ## Stack
 
@@ -28,7 +30,7 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 
 ## What's real vs. mocked vs. deferred
 
-**Real (Phase 0):**
+**Real (Phase 0 + 1A):**
 - Postgres schema and migrations (all V4 tables present)
 - Better Auth session + magic-link sign-in
 - `/api/translate` with full security pipeline
@@ -37,6 +39,7 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 - Per-user daily rate limit + org-wide cost guardrail
 - PII redaction (regex-based, staged disclosure)
 - Audit logs (`audit_logs` table)
+- **Marketplace (Phase 1A):** DB-backed provider list/profile, category/language/area filters, text search, sortable (trust/rate/response-time/newest), versioned trust score, public `/api/providers` + `/api/providers/[id]`. Public read; messaging stays auth-gated.
 
 **Seeded (clearly marked `source: SEED`):**
 - 7 V3 providers (Arun, Maria, Kenji, Thanh, Yuki, Raj, Sakura)
@@ -75,12 +78,13 @@ pnpm prisma db seed             # inserts demo data + prints the demo conversati
 pnpm dev                        # http://localhost:3000
 ```
 
-To sign in:
+To browse and sign in:
 
-1. Open `http://localhost:3000` → you'll be redirected to `/sign-in`.
-2. Use `demo@kinjo.demo` (the seeded customer) or any other email.
-3. The magic link is **printed to the dev server's console** (Phase 0 doesn't ship a real email provider). Click it.
-4. You'll land on the home page with the seeded conversation. Click in, then press the 🌐 翻訳 button on any message.
+1. Open `http://localhost:3000` — the homepage is the public marketplace. Anonymous visitors see the provider list, can filter by category/language/area, search, sort, and open any provider profile.
+2. To message a provider you need to sign in. Click サインイン (or use any auth-gated link).
+3. Use `demo@kinjo.demo` (the seeded customer) or any other email.
+4. The magic link is **printed to the dev server's console** (no real email provider in dev). Click it.
+5. After sign-in you land on the marketplace with a メッセージ button in the header. Open it to see the seeded conversation, then press 🌐 翻訳 on any message to exercise the mock translation pipeline.
 
 By default `TRANSLATION_PROVIDER=mock` so the translate button works immediately with zero API cost. The UI shows a "Mock provider — this is a development translation, not a real one" warning so demos don't pretend to be real translations.
 
@@ -100,10 +104,14 @@ Restart `pnpm dev`. Provider failures are categorized in the server console with
 To run tests:
 
 ```bash
-pnpm test
+pnpm test           # vitest, mocked Prisma + Anthropic — no DB / API key required
+pnpm typecheck      # tsc --noEmit
+pnpm lint           # alias for tsc --noEmit (see note below)
 ```
 
 The test suite mocks Prisma + the Anthropic provider, so it runs without a database or API key. Phase 1 adds an integration suite that does require Postgres.
+
+> **Note on `pnpm lint`.** Next 16 removed the built-in `next lint` command. Phase 1A does not introduce a separate ESLint setup, so `pnpm lint` is aliased to `tsc --noEmit` — same check as `pnpm typecheck`. A real ESLint configuration is deferred to a later phase.
 
 ## How `/api/translate` is protected
 
@@ -132,50 +140,78 @@ The client bundle (`TranslateButton.tsx`) does not import the Anthropic SDK and 
 
 ```
 prisma/
-  schema.prisma            ← all V4 tables
+  schema.prisma            ← all V4 tables (unchanged in Phase 1A)
   seed.ts                  ← inserts seed-data
   seed-data.ts             ← V3 providers/categories/vouches as data
 
 src/
   app/
     layout.tsx
-    page.tsx               ← home (conversations list)
-    sign-in/page.tsx       ← magic-link form
+    loading.tsx                  ← marketplace skeleton
+    page.tsx                     ← marketplace homepage (public)
+    sign-in/page.tsx             ← magic-link form
+    messages/page.tsx            ← conversations list (auth-gated)
     conversations/[id]/page.tsx  ← chat (server) + ChatView (client)
+    providers/[id]/page.tsx      ← provider profile (public)
+    providers/[id]/not-found.tsx ← warm 404
     api/
       auth/[...all]/route.ts     ← Better Auth catch-all
       translate/route.ts         ← the hardened endpoint
       messages/route.ts          ← POST send
       conversations/[id]/messages/route.ts  ← GET load
+      providers/route.ts         ← GET marketplace list (public)
+      providers/[id]/route.ts    ← GET provider profile (public)
   components/
-    ChatView.tsx           ← message list + send box (client)
-    TranslateButton.tsx    ← per-message translate dropdown (client)
+    ChatView.tsx                 ← message list + send box (client)
+    TranslateButton.tsx          ← per-message translate dropdown (client)
+    marketplace/                 ← Phase 1A UI
+      ProviderCard.tsx
+      TrustMeter.tsx
+      VouchList.tsx
+      CategoryPills.tsx
+      LanguageBadges.tsx
+      SearchBar.tsx              ← server-rendered form (no JS)
+      SortSelector.tsx           ← client select
+      EmptyState.tsx
+      ErrorState.tsx
   lib/
-    env.ts                 ← validated env vars
-    db.ts                  ← Prisma singleton
-    auth.ts                ← Better Auth config
-    auth-helpers.ts        ← requireUser, requireConversationMember, requireMessageAccess
-    audit.ts               ← typed audit-log writer
-    ratelimit.ts           ← in-memory rate limit + cost guardrail
-    data.ts                ← LANG_OPTIONS, quick replies (TODO: DB-backed)
+    env.ts                       ← validated env vars
+    db.ts                        ← Prisma singleton
+    auth.ts                      ← Better Auth config
+    auth-helpers.ts              ← requireUser, requireConversationMember, requireMessageAccess
+    audit.ts                     ← typed audit-log writer
+    ratelimit.ts                 ← in-memory rate limit + cost guardrail
+    data.ts                      ← LANG_OPTIONS, quick replies (TODO: DB-backed)
     ai/
-      redact.ts            ← PII redaction with staged disclosure
-      prompts.ts           ← translation system prompt + ja-simple guidance
-      translate.ts         ← provider dispatcher (reads TRANSLATION_PROVIDER)
+      redact.ts                  ← PII redaction with staged disclosure
+      prompts.ts                 ← translation system prompt + ja-simple guidance
+      translate.ts               ← provider dispatcher (reads TRANSLATION_PROVIDER)
       providers/
-        types.ts           ← shared TranslationProviderResult / failure shape
-        mock.ts            ← zero-cost dev provider
-        anthropic.ts       ← Anthropic SDK adapter with error categorization
+        types.ts                 ← shared TranslationProviderResult / failure shape
+        mock.ts                  ← zero-cost dev provider
+        anthropic.ts             ← Anthropic SDK adapter with error categorization
+    providers/                   ← Phase 1A canonical pipeline
+      types.ts                   ← ProviderListItem, ProviderProfile, ProviderFilters, ProviderSort
+      filters.ts                 ← parseProviderFilters: bounded, whitelisted, clamped
+      trust.ts                   ← computeTrustScore + TRUST_SCORE_VERSION
+      query.ts                   ← buildProviderListWhere / buildProviderListOrderBy
+      serializers.ts             ← serializePublicProvider / serializePublicProviderProfile
+      service.ts                 ← listPublicProviders / getPublicProviderProfile
   types/
-    translate.ts           ← TranslateResponse, TranslateErrorResponse
+    translate.ts                 ← TranslateResponse, TranslateErrorResponse
 
 tests/
   setup.ts
-  redact.test.ts             ← PII redaction patterns
-  ratelimit.test.ts          ← rate-limit + cost-cap behavior
-  translate.route.test.ts    ← auth, cache, rate-limit, cost-cap (anthropic-pinned)
-  translate.providers.test.ts ← mock provider unit + route+mock e2e
-                                + Anthropic error categorization
+  redact.test.ts                 ← PII redaction patterns
+  ratelimit.test.ts              ← rate-limit + cost-cap behavior
+  translate.route.test.ts        ← auth, cache, rate-limit, cost-cap (anthropic-pinned)
+  translate.providers.test.ts    ← mock provider unit + route+mock e2e + Anthropic error categorization
+  providers.filters.test.ts      ← parser bounds/whitelist/clamp behavior
+  providers.trust.test.ts        ← deterministic + monotonic + versioned score
+  providers.query.test.ts        ← Prisma where/orderBy shape
+  providers.serializers.test.ts  ← public-field projection (forbidden-field assertions)
+  providers.api.list.test.ts     ← /api/providers e2e
+  providers.api.profile.test.ts  ← /api/providers/[id] e2e
 ```
 
 ## Honest scope notes
@@ -186,10 +222,31 @@ tests/
 - **Magic-link emails are printed to the console.** Wire Resend/Postmark/SES before anyone outside dev signs in.
 - **Quick replies are hardcoded.** Phase 1 moves them to a DB table keyed by category.
 
-## Phase 1 (next)
+## Phase 1A — marketplace (current)
 
-- Replace V3 mock provider list/profile/search with real DB queries.
-- Provider profile page with full V3 trust UI (TrustMeter, VouchList, video intro field, languages).
+The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts`) feeds both the homepage and `/api/providers`, so the two surfaces cannot drift on filter, sort, trust math, or field projection.
+
+**Endpoints:**
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /` (page) | public | Marketplace list with q / category / language / prefecture / city / sort / limit. |
+| `GET /providers/[id]` (page) | public | Provider profile: skills, languages, areas, trust meter, vouches. |
+| `GET /api/providers` | public | Same data as the homepage in JSON. Echoes parsed filters. |
+| `GET /api/providers/[id]` | public | Provider profile JSON. 404 for unknown or oversized ids. |
+| `GET /messages` (page) | **auth** | Conversation list (was `/` in Phase 0). |
+| `GET /conversations/[id]` (page) | **auth** | Chat (unchanged from Phase 0). |
+
+**Trust score (v1).** Bounded `[0, 100]`, integer, deterministic. Heuristic blend of verified status, vouches, completed jobs, and average rating. Versioned (`trust.scoreVersion: 1`) so future formula changes are unambiguous. **Heuristic guidance, not identity verification or legal certification** — the UI says so too. In Phase 1A, trust sorting scans up to `TRUST_SORT_SCAN_LIMIT` (500) candidates DB-side and scores them in memory; providers outside that window may be ranked lower than they deserve. When provider volume grows this should move to a denormalized `trustScore` column sorted in SQL.
+
+**Public-field projection.** All marketplace responses flow through `serializePublicProvider` / `serializePublicProviderProfile`. Raw Prisma rows never escape. `email`, `phone`, `userId`, `stripe*Id`, `createdAt`, internal `source`, and audit metadata are never returned. Tests assert this explicitly so future schema additions can't silently leak.
+
+**Query-param hardening.** `parseProviderFilters` trims/collapses whitespace, caps `q` at 80 chars, caps facets at 64 chars, whitelists `sort` against a fixed set (default `trust`), and clamps `limit` to `[1, 50]` (default 24). Malformed inputs fall back safely, never throw.
+
+**CTA truthfulness.** The provider profile never silently creates conversations or requests. If a conversation between the signed-in user and this provider already exists, the CTA deep-links into it. Otherwise the CTA is disabled with "依頼を送る（次フェーズで対応予定）". Anonymous visitors see "サインインして問い合わせる" → `/sign-in`.
+
+## Phase 1B+ (next)
+
 - Request creation flow (`RequestScreen` from V3) wired to the `requests` table.
 - Production email provider for magic links.
 - Phone OTP as an opt-in trust upgrade for verified providers.

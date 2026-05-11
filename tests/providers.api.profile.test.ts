@@ -1,0 +1,157 @@
+// /api/providers/[id] profile route — end-to-end with prisma mocked.
+//
+// Coverage:
+//   - 200 with full profile shape
+//   - 404 when provider doesn't exist
+//   - 404 for malformed/oversized ids (no DB call required)
+//   - vouches projected to safe fields only
+//   - forbidden fields never leak
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const dbState = {
+  findUniqueCalls: [] as Array<{ where: { id: string } }>,
+  row: null as null | {
+    id: string;
+    displayName: string;
+    displayNameJa: string | null;
+    originCountry: string | null;
+    bio: string | null;
+    hourlyRate: number;
+    verificationStatus: "VERIFIED" | "UNVERIFIED";
+    responseTimeAvgMin: number | null;
+    completedJobsCount: number;
+    videoIntroUrl: string | null;
+    skills: { skillLabelJa: string; category: { slug: string } }[];
+    languages: { language: string }[];
+    serviceAreas: { prefecture: string; city: string }[];
+    reviewsReceived: { rating: number }[];
+    _count: { vouchesReceived: number; reviewsReceived: number };
+    vouches: {
+      id: string;
+      voucher: { displayName: string | null };
+    }[];
+  },
+};
+
+vi.mock("../src/lib/db", () => ({
+  prisma: {
+    provider: {
+      findUnique: async (args: { where: { id: string } }) => {
+        dbState.findUniqueCalls.push(args);
+        return dbState.row;
+      },
+    },
+  },
+}));
+
+import { GET } from "../src/app/api/providers/[id]/route";
+import type { ProviderProfileResponse } from "../src/app/api/providers/[id]/route";
+
+function makeReq(): Request {
+  return new Request("http://localhost/api/providers/x", { method: "GET" });
+}
+
+beforeEach(() => {
+  dbState.findUniqueCalls = [];
+  dbState.row = {
+    id: "p-arun",
+    displayName: "Arun Perera",
+    displayNameJa: "アルン・ペレラ",
+    originCountry: "スリランカ",
+    bio: "...",
+    hourlyRate: 3500,
+    verificationStatus: "VERIFIED",
+    responseTimeAvgMin: 60,
+    completedJobsCount: 156,
+    videoIntroUrl: null,
+    skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],
+    languages: [{ language: "ja" }, { language: "en" }],
+    serviceAreas: [{ prefecture: "神奈川県", city: "海老名市" }],
+    reviewsReceived: [],
+    _count: { vouchesReceived: 1, reviewsReceived: 0 },
+    vouches: [
+      {
+        id: "v1",
+        voucher: { displayName: "田中美咲" },
+      },
+    ],
+  };
+});
+
+const FORBIDDEN_FIELDS = [
+  "email",
+  "phone",
+  "userId",
+  "user",
+  "stripeCustomerId",
+  "stripeAccountId",
+  "createdAt",
+  "updatedAt",
+  "source",
+];
+
+// Walks objects and arrays asserting no key matches the forbidden list.
+// Catches nested leaks (e.g. vouches[].source) that a top-level keys check
+// would miss.
+function assertNoForbiddenFieldsDeep(value: unknown, path = "$"): void {
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => assertNoForbiddenFieldsDeep(v, `${path}[${i}]`));
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_FIELDS.includes(k)) {
+        throw new Error(`Forbidden field "${k}" leaked at ${path}.${k}`);
+      }
+      assertNoForbiddenFieldsDeep(v, `${path}.${k}`);
+    }
+  }
+}
+
+describe("GET /api/providers/[id]", () => {
+  it("returns 200 with the profile shape", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ProviderProfileResponse;
+    expect(body.provider.id).toBe("p-arun");
+    expect(body.provider.vouches.length).toBe(1);
+    expect(body.provider.trust.scoreVersion).toBe(1);
+  });
+
+  it("returns 404 when provider doesn't exist", async () => {
+    dbState.row = null;
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "ghost" }) });
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("not_found");
+  });
+
+  it("returns 404 without hitting the DB for oversized ids", async () => {
+    const huge = "x".repeat(500);
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: huge }) });
+    expect(res.status).toBe(404);
+    expect(dbState.findUniqueCalls.length).toBe(0);
+  });
+
+  it("returns 404 without hitting the DB for empty id", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "" }) });
+    expect(res.status).toBe(404);
+    expect(dbState.findUniqueCalls.length).toBe(0);
+  });
+
+  it("vouches expose exactly { id, voucherDisplayName } — no note, no source, no userId, no timestamps", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    const body = (await res.json()) as ProviderProfileResponse;
+    for (const v of body.provider.vouches) {
+      expect(Object.keys(v).sort()).toEqual(["id", "voucherDisplayName"]);
+    }
+  });
+
+  it("does not leak forbidden fields anywhere in the response tree (recursive)", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    const body = (await res.json()) as ProviderProfileResponse;
+    // Catches nested leaks like vouches[].source / vouches[].voucher.email.
+    assertNoForbiddenFieldsDeep(body.provider);
+  });
+});

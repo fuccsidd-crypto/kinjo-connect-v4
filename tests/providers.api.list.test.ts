@@ -1,0 +1,257 @@
+// /api/providers list route — end-to-end with prisma mocked.
+//
+// Coverage:
+//   - returns 200 with items wrapped in { items, filters }
+//   - public projection: forbidden fields never appear
+//   - malformed sort falls back to "trust"
+//   - malformed limit clamps to MAX_LIMIT / falls back to default
+//   - large q strings are bounded
+//   - category/language facets reach Prisma in the expected shape
+//   - trust mode sorts in memory by computed score (post-aggregation)
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// ─── Prisma mock ────────────────────────────────────────────────────────────
+
+type FindManyArgs = {
+  where?: unknown;
+  orderBy?: unknown;
+  take?: number;
+  select?: unknown;
+};
+
+const dbState = {
+  findManyCalls: [] as FindManyArgs[],
+  rows: [] as Array<{
+    id: string;
+    displayName: string;
+    displayNameJa: string | null;
+    originCountry: string | null;
+    bio: string | null;
+    hourlyRate: number;
+    verificationStatus: "VERIFIED" | "UNVERIFIED";
+    responseTimeAvgMin: number | null;
+    completedJobsCount: number;
+    videoIntroUrl: string | null;
+    skills: { skillLabelJa: string; category: { slug: string } }[];
+    languages: { language: string }[];
+    serviceAreas: { prefecture: string; city: string }[];
+    reviewsReceived: { rating: number }[];
+    _count: { vouchesReceived: number; reviewsReceived: number };
+  }>,
+};
+
+vi.mock("../src/lib/db", () => ({
+  prisma: {
+    provider: {
+      findMany: async (args: FindManyArgs) => {
+        dbState.findManyCalls.push(args);
+        return dbState.rows;
+      },
+    },
+  },
+}));
+
+import { GET } from "../src/app/api/providers/route";
+import type { ProvidersListResponse } from "../src/app/api/providers/route";
+import { TRUST_SORT_SCAN_LIMIT } from "../src/lib/providers/service";
+
+function makeReq(qs = ""): Request {
+  const url = qs.length > 0
+    ? `http://localhost/api/providers?${qs}`
+    : "http://localhost/api/providers";
+  return new Request(url, { method: "GET" });
+}
+
+function row(over: Partial<(typeof dbState.rows)[number]>): (typeof dbState.rows)[number] {
+  return {
+    id: over.id ?? "p1",
+    displayName: over.displayName ?? "Test Provider",
+    displayNameJa: over.displayNameJa ?? null,
+    originCountry: over.originCountry ?? null,
+    bio: over.bio ?? null,
+    hourlyRate: over.hourlyRate ?? 3000,
+    verificationStatus: over.verificationStatus ?? "VERIFIED",
+    responseTimeAvgMin: over.responseTimeAvgMin ?? 60,
+    completedJobsCount: over.completedJobsCount ?? 0,
+    videoIntroUrl: over.videoIntroUrl ?? null,
+    skills: over.skills ?? [],
+    languages: over.languages ?? [],
+    serviceAreas: over.serviceAreas ?? [],
+    reviewsReceived: over.reviewsReceived ?? [],
+    _count: over._count ?? { vouchesReceived: 0, reviewsReceived: 0 },
+  };
+}
+
+beforeEach(() => {
+  dbState.findManyCalls = [];
+  dbState.rows = [
+    row({
+      id: "p-arun",
+      displayName: "Arun",
+      hourlyRate: 3500,
+      completedJobsCount: 156,
+      verificationStatus: "VERIFIED",
+      _count: { vouchesReceived: 8, reviewsReceived: 0 },
+      skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],
+      languages: [{ language: "ja" }, { language: "en" }],
+    }),
+    row({
+      id: "p-yuki",
+      displayName: "Yuki",
+      hourlyRate: 2500,
+      completedJobsCount: 198,
+      verificationStatus: "VERIFIED",
+      _count: { vouchesReceived: 9, reviewsReceived: 0 },
+      skills: [{ skillLabelJa: "英語指導", category: { slug: "tutor" } }],
+      languages: [{ language: "ja" }, { language: "en" }],
+    }),
+    row({
+      id: "p-kenji",
+      displayName: "Kenji",
+      hourlyRate: 4000,
+      completedJobsCount: 312,
+      verificationStatus: "VERIFIED",
+      _count: { vouchesReceived: 15, reviewsReceived: 0 },
+      skills: [{ skillLabelJa: "大工仕事", category: { slug: "repair" } }],
+      languages: [{ language: "ja" }],
+    }),
+  ];
+});
+
+describe("GET /api/providers", () => {
+  it("returns 200 with items + echoed filters", async () => {
+    const res = await GET(makeReq());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ProvidersListResponse;
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.items.length).toBe(3);
+    expect(body.filters.sort).toBe("trust");
+    expect(body.filters.limit).toBe(24);
+  });
+
+  it("does not leak forbidden fields anywhere in the response tree (recursive)", async () => {
+    const res = await GET(makeReq());
+    const body = (await res.json()) as ProvidersListResponse;
+    const forbidden = [
+      "email",
+      "phone",
+      "userId",
+      "user",
+      "stripeCustomerId",
+      "stripeAccountId",
+      "createdAt",
+      "updatedAt",
+      "source",
+    ];
+    // Walk every item and any nested object/array; catches leaks at any depth.
+    const walk = (value: unknown, path: string): void => {
+      if (Array.isArray(value)) {
+        value.forEach((v, i) => walk(v, `${path}[${i}]`));
+        return;
+      }
+      if (value !== null && typeof value === "object") {
+        for (const [k, v] of Object.entries(value)) {
+          if (forbidden.includes(k)) {
+            throw new Error(`Forbidden field "${k}" leaked at ${path}.${k}`);
+          }
+          walk(v, `${path}.${k}`);
+        }
+      }
+    };
+    walk(body.items, "$.items");
+  });
+
+  it("each item carries trust.scoreVersion = 1", async () => {
+    const res = await GET(makeReq());
+    const body = (await res.json()) as ProvidersListResponse;
+    for (const item of body.items) {
+      expect(item.trust.scoreVersion).toBe(1);
+    }
+  });
+
+  it("malformed sort falls back to 'trust'", async () => {
+    const res = await GET(makeReq("sort=DROP_TABLE"));
+    const body = (await res.json()) as ProvidersListResponse;
+    expect(body.filters.sort).toBe("trust");
+  });
+
+  it("malformed limit clamps and never exceeds the cap", async () => {
+    const r1 = (await (await GET(makeReq("limit=999999"))).json()) as ProvidersListResponse;
+    expect(r1.filters.limit).toBeLessThanOrEqual(50);
+
+    const r2 = (await (await GET(makeReq("limit=-3"))).json()) as ProvidersListResponse;
+    expect(r2.filters.limit).toBe(24);
+
+    const r3 = (await (await GET(makeReq("limit=abc"))).json()) as ProvidersListResponse;
+    expect(r3.filters.limit).toBe(24);
+  });
+
+  it("large q strings are bounded", async () => {
+    const big = "a".repeat(500);
+    const res = await GET(makeReq(`q=${encodeURIComponent(big)}`));
+    const body = (await res.json()) as ProvidersListResponse;
+    expect(body.filters.q?.length ?? 0).toBeLessThanOrEqual(80);
+  });
+
+  it("category filter reaches Prisma as skills.some.category.slug", async () => {
+    await GET(makeReq("category=repair"));
+    const where = dbState.findManyCalls[0]?.where as {
+      AND: { skills?: { some: { category: { slug: string } } } }[];
+    };
+    expect(where.AND.some((c) => c.skills?.some.category.slug === "repair")).toBe(true);
+  });
+
+  it("language filter reaches Prisma as languages.some.language", async () => {
+    await GET(makeReq("language=en"));
+    const where = dbState.findManyCalls[0]?.where as {
+      AND: { languages?: { some: { language: string } } }[];
+    };
+    expect(where.AND.some((c) => c.languages?.some.language === "en")).toBe(true);
+  });
+
+  it("rate_asc sort orders by hourlyRate asc + id tiebreaker", async () => {
+    await GET(makeReq("sort=rate_asc"));
+    const orderBy = dbState.findManyCalls[0]?.orderBy as { hourlyRate?: string }[];
+    expect(orderBy[0].hourlyRate).toBe("asc");
+    expect(orderBy[orderBy.length - 1]).toEqual({ id: "asc" });
+  });
+
+  it("trust sort returns items by computed score, not raw DB order", async () => {
+    // p-kenji has the most vouches+jobs+verified → highest score in fixture.
+    const res = await GET(makeReq("sort=trust"));
+    const body = (await res.json()) as ProvidersListResponse;
+    const ids = body.items.map((i) => i.id);
+    expect(ids[0]).toBe("p-kenji");
+    // Verified+vouched providers come before less-vouched ones.
+    expect(ids).toContain("p-arun");
+    expect(ids).toContain("p-yuki");
+  });
+
+  it("trust sort uses two-pass approach: pass 1 bounded by TRUST_SORT_SCAN_LIMIT, pass 2 fetches page IDs", async () => {
+    await GET(makeReq("sort=trust"));
+    // Two findMany calls: pass 1 (scoring) + pass 2 (full payload).
+    expect(dbState.findManyCalls.length).toBe(2);
+    const pass1 = dbState.findManyCalls[0];
+    const pass2 = dbState.findManyCalls[1];
+    // Pass 1: lightweight scoring query with hard scan cap.
+    expect(pass1?.take).toBe(TRUST_SORT_SCAN_LIMIT);
+    // Pass 1: must have a deterministic orderBy so the scan window is stable
+    // across repeated requests (take without orderBy returns arbitrary rows).
+    const pass1OrderBy = pass1?.orderBy as Array<Record<string, unknown>>;
+    expect(Array.isArray(pass1OrderBy)).toBe(true);
+    expect(pass1OrderBy.length).toBeGreaterThan(0);
+    // id tiebreaker guarantees full determinism.
+    expect(pass1OrderBy.at(-1)).toEqual({ id: "asc" });
+    // Pass 2: full payload for page IDs only; DB does not pre-limit.
+    expect(pass2?.take).toBeUndefined();
+    const pass2where = pass2?.where as { id?: { in: string[] } };
+    expect(Array.isArray(pass2where?.id?.in)).toBe(true);
+  });
+
+  it("non-trust sort passes take=limit to Prisma", async () => {
+    await GET(makeReq("sort=rate_asc&limit=5"));
+    const call = dbState.findManyCalls[0];
+    expect(call?.take).toBe(5);
+  });
+});

@@ -58,6 +58,7 @@ const dbState = {
     modelUsed: string;
     confidence: number;
     redactionApplied: boolean;
+    provider: string;
   },
   upserts: [] as Array<Record<string, unknown>>,
   audits: [] as Array<{ action: string; userId?: string | null }>,

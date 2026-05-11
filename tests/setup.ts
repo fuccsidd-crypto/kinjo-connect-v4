@@ -9,4 +9,7 @@ process.env.AUTH_SECRET ||= "test-secret-min-32-chars-x".repeat(2);
 process.env.APP_URL ||= "http://localhost:3000";
 process.env.TRANSLATION_PROVIDER ||= "mock";
 process.env.ANTHROPIC_API_KEY ||= "test-key";
-process.env.NODE_ENV = "test";
+// `process.env.NODE_ENV` is typed read-only by @types/node, but at
+// runtime it's a plain string property. `Object.assign` bypasses the
+// readonly literal type cleanly, without an `as any` cast.
+Object.assign(process.env, { NODE_ENV: "test" });

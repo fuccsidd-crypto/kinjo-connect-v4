@@ -44,10 +44,10 @@ export default async function ConversationPage({
   return (
     <div style={{ padding: "20px" }}>
       <Link
-        href="/"
+        href="/messages"
         style={{ color: "#718096", fontSize: 14, textDecoration: "none", display: "inline-block", marginBottom: 12 }}
       >
-        ← 戻る
+        ← メッセージ一覧
       </Link>
       <h2 style={{ fontSize: 18, fontWeight: 800, margin: "0 0 4px" }}>{otherName}</h2>
       <div style={{ fontSize: 12, color: "#2D9F6F", marginBottom: 16 }}>
