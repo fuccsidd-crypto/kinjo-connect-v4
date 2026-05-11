@@ -22,7 +22,7 @@ export function EmptyState({ hasFilters }: { hasFilters: boolean }) {
       <div style={{ fontSize: 13, color: "#718096", marginTop: 6, lineHeight: 1.7 }}>
         {hasFilters
           ? "条件を緩めて、もう一度お試しください。"
-          : "シードデータを投入するとデモプロが表示されます。"}
+          : "このエリアのプロは現在準備中です。またお立ち寄りください。"}
       </div>
       {hasFilters && (
         <Link

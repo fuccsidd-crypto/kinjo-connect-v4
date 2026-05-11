@@ -245,6 +245,53 @@ The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts
 
 **CTA truthfulness.** The provider profile never silently creates conversations or requests. If a conversation between the signed-in user and this provider already exists, the CTA deep-links into it. Otherwise the CTA is disabled with "依頼を送る（次フェーズで対応予定）". Anonymous visitors see "サインインして問い合わせる" → `/sign-in`.
 
+## Manual smoke-test checklist
+
+Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
+
+### Public marketplace
+
+- [ ] `/` loads without signing in — provider cards visible, hero stats show real counts
+- [ ] Category pills filter the list; "すべて" clears the filter
+- [ ] Search box (`?q=`) filters by name/skill; results update on submit
+- [ ] Sort selector changes order (trust / rate / response time / newest)
+- [ ] Clicking a provider card navigates to `/providers/[id]`
+- [ ] Empty state (`?category=nonexistent`) shows a calm "準備中" message, not a dev error
+- [ ] Error state: if DB is down the page shows a warm error card, not a stack trace
+
+### Provider profile page
+
+- [ ] Profile page loads with trust meter, skills, languages, service areas, vouch list
+- [ ] No `email`, `phone`, `userId`, or Stripe fields visible anywhere in page source
+- [ ] Vouch list shows voucher display name only — no internal `source` or `note` fields
+- [ ] **Anonymous CTA:** "サインインして問い合わせる" → navigates to `/sign-in`
+- [ ] **Signed-in, existing conversation:** "メッセージを開く" → deep-links to `/conversations/[id]`
+- [ ] **Signed-in, no conversation:** CTA is disabled; hint text explains next-phase deferral
+- [ ] Back link → returns to marketplace (`/`)
+
+### Auth gates
+
+- [ ] `/messages` redirects to `/sign-in` when not signed in
+- [ ] After magic-link sign-in, `/messages` loads the conversation list
+- [ ] `/conversations/[id]` with a conversation you're not a member of returns an access-denied message (no redirect loop)
+- [ ] `/conversations/[id]` with a valid membership shows message history
+
+### Translation (mock provider)
+
+- [ ] In a conversation, pressing 🌐 翻訳 on a message calls `/api/translate`
+- [ ] Response shows `[MOCK en]` prefix (or realistic mock translation for seeded messages)
+- [ ] A yellow "Mock provider" warning banner appears in the UI
+- [ ] Translating the same message a second time returns `fromCache: true` (no new AI call)
+- [ ] The translate button is absent or disabled for messages you did not send or receive in the conversation
+
+### Desktop / tablet / mobile viewports
+
+- [ ] Mobile (375px): single-column card list, full-width search bar, pills scroll horizontally
+- [ ] Tablet (768px): container widens to ~760px, layout still single-column cards
+- [ ] Desktop (1024px+): container widens to ~1100px, cards appear in 2-column grid
+- [ ] Provider profile page stays centered and readable at all viewport widths (max ~760px content)
+- [ ] Loading skeleton mirrors the actual page structure at all viewports
+
 ## Phase 1B+ (next)
 
 - Request creation flow (`RequestScreen` from V3) wired to the `requests` table.

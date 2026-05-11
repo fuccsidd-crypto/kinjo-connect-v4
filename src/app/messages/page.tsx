@@ -35,7 +35,7 @@ export default async function MessagesPage() {
   });
 
   return (
-    <div style={{ padding: "20px" }}>
+    <div style={{ padding: "20px", maxWidth: 480, margin: "0 auto" }}>
       <header
         style={{
           display: "flex",

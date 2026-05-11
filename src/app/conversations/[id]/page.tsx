@@ -42,7 +42,7 @@ export default async function ConversationPage({
       : conversation.customer.displayName ?? conversation.customer.email;
 
   return (
-    <div style={{ padding: "20px" }}>
+    <div style={{ padding: "20px", maxWidth: 480, margin: "0 auto" }}>
       <Link
         href="/messages"
         style={{ color: "#718096", fontSize: 14, textDecoration: "none", display: "inline-block", marginBottom: 12 }}

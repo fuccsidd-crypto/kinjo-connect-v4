@@ -77,7 +77,7 @@ export default async function HomePage({
   );
 
   return (
-    <div style={{ padding: "20px 20px 40px" }}>
+    <div className="mkp-layout" style={{ padding: "20px 20px 40px" }}>
       <header
         style={{
           display: "flex",
@@ -219,7 +219,7 @@ export default async function HomePage({
       ) : providers.length === 0 ? (
         <EmptyState hasFilters={hasFilters} />
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="mkp-grid">
           {providers.map((p) => (
             <ProviderCard key={p.id} provider={p} />
           ))}

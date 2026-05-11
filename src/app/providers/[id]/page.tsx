@@ -12,6 +12,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth-helpers";
 import { getPublicProviderProfile } from "@/lib/providers/service";
+import { resolveProviderCtaState } from "@/lib/providers/cta";
 import { TrustMeter } from "@/components/marketplace/TrustMeter";
 import { LanguageBadges } from "@/components/marketplace/LanguageBadges";
 import { VouchList } from "@/components/marketplace/VouchList";
@@ -48,6 +49,7 @@ export default async function ProviderProfilePage({
     });
     existingConversationId = conv?.id ?? null;
   }
+  const ctaState = resolveProviderCtaState(user?.id ?? null, existingConversationId);
 
   const name = profile.displayNameJa ?? profile.displayName;
   const subName = profile.displayNameJa ? profile.displayName : null;
@@ -55,6 +57,9 @@ export default async function ProviderProfilePage({
 
   return (
     <div style={{ padding: "20px 20px 60px" }}>
+      {/* On desktop the shell can be 1100px wide; constrain profile to 760px
+          so the single-column layout stays readable and doesn't over-stretch. */}
+      <div style={{ maxWidth: 760, margin: "0 auto" }}>
       <Link
         href="/"
         style={{
@@ -148,23 +153,23 @@ export default async function ProviderProfilePage({
         </div>
 
         <div style={{ marginTop: 16 }}>
-          {existingConversationId ? (
+          {ctaState.kind === "open_conversation" ? (
             <Link
-              href={`/conversations/${existingConversationId}`}
+              href={`/conversations/${ctaState.conversationId}`}
               style={primaryButton}
             >
               メッセージを開く
             </Link>
-          ) : user ? (
-            <button type="button" disabled style={disabledButton}>
-              依頼を送る（次フェーズで対応予定）
-            </button>
-          ) : (
+          ) : ctaState.kind === "sign_in" ? (
             <Link href="/sign-in" style={primaryButton}>
               サインインして問い合わせる
             </Link>
+          ) : (
+            <button type="button" disabled style={disabledButton}>
+              依頼を送る（次フェーズで対応予定）
+            </button>
           )}
-          {!existingConversationId && user && (
+          {ctaState.kind === "disabled_next_phase" && (
             <div style={{ fontSize: 11, color: "#A0AEC0", marginTop: 8, lineHeight: 1.6 }}>
               リクエスト作成フローは次のフェーズで実装予定です。現時点では既存の会話のみ開けます。
             </div>
@@ -227,6 +232,7 @@ export default async function ProviderProfilePage({
       >
         信頼スコアは目安であり、本人確認・法的認証ではありません。
       </footer>
+      </div>{/* end desktop-width constraint */}
     </div>
   );
 }
