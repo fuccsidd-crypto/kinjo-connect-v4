@@ -27,7 +27,7 @@ const dbState = {
     serviceAreas: { prefecture: string; city: string }[];
     reviewsReceived: { rating: number }[];
     _count: { vouchesReceived: number; reviewsReceived: number };
-    vouches: {
+    vouchesReceived: {
       id: string;
       voucher: { displayName: string | null };
     }[];
@@ -70,7 +70,9 @@ beforeEach(() => {
     serviceAreas: [{ prefecture: "神奈川県", city: "海老名市" }],
     reviewsReceived: [],
     _count: { vouchesReceived: 1, reviewsReceived: 0 },
-    vouches: [
+    // `vouchesReceived` is the real Prisma relation name. The serializer maps
+    // it to the public key `vouches` in the API response.
+    vouchesReceived: [
       {
         id: "v1",
         voucher: { displayName: "田中美咲" },

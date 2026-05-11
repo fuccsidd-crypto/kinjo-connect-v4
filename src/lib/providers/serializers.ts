@@ -38,8 +38,10 @@ export type ProviderListRow = {
   _count: { vouchesReceived: number; reviewsReceived: number };
 };
 
+// `vouchesReceived` is the real Prisma relation name on the Provider model.
+// The public output key is still `vouches` (see serializePublicProviderProfile).
 export type ProviderProfileRow = ProviderListRow & {
-  vouches: {
+  vouchesReceived: {
     id: string;
     voucher: { displayName: string | null };
   }[];
@@ -98,7 +100,7 @@ export function serializePublicProviderProfile(
   p: ProviderProfileRow,
 ): ProviderProfile {
   const list = serializePublicProvider(p);
-  const vouches: PublicVouch[] = p.vouches.map((v) => ({
+  const vouches: PublicVouch[] = p.vouchesReceived.map((v) => ({
     id: v.id,
     voucherDisplayName: v.voucher.displayName,
   }));

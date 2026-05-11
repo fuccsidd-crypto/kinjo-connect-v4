@@ -7,6 +7,7 @@
 // behavior, sort order, trust math, and field projection. This is the
 // single source of truth.
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { buildProviderListOrderBy, buildProviderListWhere } from "./query";
 import { computeTrustScore } from "./trust";
@@ -47,9 +48,13 @@ const PUBLIC_PROVIDER_SELECT = {
   _count: { select: { vouchesReceived: true, reviewsReceived: true } },
 } as const;
 
+// `satisfies Prisma.ProviderSelect` validates this object against the
+// generated schema at compile time. Writing `vouches` instead of the real
+// relation name `vouchesReceived` would be caught here rather than only
+// at runtime as a PrismaClientValidationError.
 const PUBLIC_PROFILE_SELECT = {
   ...PUBLIC_PROVIDER_SELECT,
-  vouches: {
+  vouchesReceived: {
     // `source` and `note` are intentionally NOT selected — internal
     // provenance and free-text notes are not part of the public contract.
     // See PublicVouch in lib/providers/types.ts.
@@ -57,10 +62,10 @@ const PUBLIC_PROFILE_SELECT = {
       id: true,
       voucher: { select: { displayName: true } },
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: { createdAt: "desc" } as const,
     take: 50,
   },
-} as const;
+} satisfies Prisma.ProviderSelect;
 
 // Lightweight select for trust-sort pass 1 (scoring fields only).
 const TRUST_SCORE_SELECT = {

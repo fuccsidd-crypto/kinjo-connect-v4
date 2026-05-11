@@ -108,9 +108,11 @@ describe("serializePublicProvider", () => {
 });
 
 describe("serializePublicProviderProfile", () => {
+  // `vouchesReceived` matches the real Prisma relation name on Provider.
+  // The serializer maps it to the public key `vouches` in ProviderProfile.
   const profileRow: ProviderProfileRow = {
     ...baseRow,
-    vouches: [
+    vouchesReceived: [
       {
         id: "v1",
         voucher: { displayName: "田中美咲" },
