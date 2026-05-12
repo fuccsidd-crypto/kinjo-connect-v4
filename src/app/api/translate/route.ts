@@ -5,7 +5,7 @@
 //   3. authorize   — confirm session.userId is customer or provider on conv.
 //   4. redact      — strip PII from body; addresses unlock only after a
 //                    booking on this conversation reaches ACCEPTED+.
-//   5. cache       — SELECT MessageTranslation by (messageId, target). Hit → return.
+//   5. cache       — SELECT MessageTranslation by (messageId, target, mode). Hit → return.
 //   6. ratelimit   — per-user daily; tier from user_roles.
 //   7. cost cap    — org-wide daily USD cap; cache-only fallback when hit.
 //                    Skipped entirely when the configured provider is `mock`
@@ -33,12 +33,17 @@ import {
   type RateLimitTier,
 } from "@/lib/ratelimit";
 import { audit } from "@/lib/audit";
-import { UserRole, BookingStatus } from "@prisma/client";
+import { UserRole, BookingStatus, TranslationMode } from "@prisma/client";
 import type {
   TranslateResponse,
   TranslateErrorResponse,
   TranslateErrorCode,
   TranslateProviderName,
+} from "@/types/translate";
+import {
+  DEFAULT_TRANSLATION_MODE,
+  TRANSLATION_MODES,
+  isJapaneseTarget,
 } from "@/types/translate";
 
 function err(
@@ -148,7 +153,7 @@ export async function POST(req: Request) {
   }
 
   // Body validation
-  let payload: { messageId?: unknown; target?: unknown };
+  let payload: { messageId?: unknown; target?: unknown; mode?: unknown };
   try {
     payload = await req.json();
   } catch {
@@ -161,6 +166,33 @@ export async function POST(req: Request) {
   }
   if (target.length > 32) {
     return err(400, { error: "bad_request", message: "target too long" });
+  }
+
+  // mode is optional and defaults to NATURAL. Validated against the closed
+  // 3-value enum so unknown registers are rejected at the boundary rather
+  // than silently sneaking into the cache key.
+  let mode: TranslationMode;
+  if (payload.mode === undefined || payload.mode === null) {
+    mode = DEFAULT_TRANSLATION_MODE as TranslationMode;
+  } else if (
+    typeof payload.mode === "string" &&
+    (TRANSLATION_MODES as readonly string[]).includes(payload.mode)
+  ) {
+    mode = payload.mode as TranslationMode;
+  } else {
+    return err(400, {
+      error: "bad_request",
+      message: `mode must be one of: ${TRANSLATION_MODES.join(", ")}`,
+    });
+  }
+  // EASY_JA is meaningful only for Japanese targets; refuse mixing it with
+  // non-Japanese targets so the cache cannot store a row whose register
+  // contradicts its target language.
+  if (mode === "EASY_JA" && !isJapaneseTarget(target)) {
+    return err(400, {
+      error: "bad_request",
+      message: "EASY_JA mode is only valid when target is Japanese (ja or ja-simple).",
+    });
   }
 
   // 2 + 3. authorize + load
@@ -187,6 +219,7 @@ export async function POST(req: Request) {
       translation: message.body,
       sourceLanguage: message.sourceLanguage,
       target,
+      mode,
       provider: null,
       modelUsed: null,
       fromCache: false,
@@ -199,18 +232,19 @@ export async function POST(req: Request) {
 
   // 5. cache lookup (early — even cost-capped requests can serve cache hits).
   const cached = await prisma.messageTranslation.findUnique({
-    where: { messageId_target: { messageId, target } },
+    where: { messageId_target_mode: { messageId, target, mode } },
   });
   if (cached) {
     await audit({
       action: "translate.cache_hit",
       userId: user.id,
-      metadata: { messageId, target, modelUsed: cached.modelUsed, provider: cached.provider },
+      metadata: { messageId, target, mode, modelUsed: cached.modelUsed, provider: cached.provider },
     });
     const resp: TranslateResponse = {
       translation: cached.translatedBody,
       sourceLanguage: message.sourceLanguage ?? "und",
       target,
+      mode: cached.mode,
       provider: (cached.provider as TranslateProviderName | null) ?? null,
       modelUsed: cached.modelUsed,
       fromCache: true,
@@ -228,7 +262,7 @@ export async function POST(req: Request) {
     await audit({
       action: "translate.rate_limited",
       userId: user.id,
-      metadata: { messageId, target, tier },
+      metadata: { messageId, target, mode, tier },
     });
     return err(429, {
       error: "rate_limited",
@@ -243,7 +277,7 @@ export async function POST(req: Request) {
     await audit({
       action: "translate.cost_capped",
       userId: user.id,
-      metadata: { messageId, target, provider: env.TRANSLATION_PROVIDER },
+      metadata: { messageId, target, mode, provider: env.TRANSLATION_PROVIDER },
     });
     return err(503, {
       error: "cost_capped",
@@ -278,6 +312,7 @@ export async function POST(req: Request) {
     provided = await callTranslationModel({
       body: redaction.body,
       target,
+      mode,
     });
   } catch (e) {
     const failure = readTranslationFailure(e) ?? {
@@ -300,6 +335,7 @@ export async function POST(req: Request) {
       metadata: {
         messageId,
         target,
+        mode,
         provider: env.TRANSLATION_PROVIDER,
         phase: failure.phase,
         code: failure.code,
@@ -313,10 +349,11 @@ export async function POST(req: Request) {
 
   // 9. persist.
   const stored = await prisma.messageTranslation.upsert({
-    where: { messageId_target: { messageId, target } },
+    where: { messageId_target_mode: { messageId, target, mode } },
     create: {
       messageId,
       target,
+      mode,
       translatedBody: provided.translation,
       provider: provided.provider,
       modelUsed: provided.modelUsed,
@@ -338,6 +375,7 @@ export async function POST(req: Request) {
     metadata: {
       messageId,
       target,
+      mode,
       provider: provided.provider,
       modelUsed: provided.modelUsed,
       inputTokens: provided.inputTokens,
@@ -360,6 +398,7 @@ export async function POST(req: Request) {
     translation: stored.translatedBody,
     sourceLanguage: provided.sourceLanguage,
     target,
+    mode: stored.mode,
     provider: provided.provider,
     modelUsed: stored.modelUsed,
     fromCache: false,

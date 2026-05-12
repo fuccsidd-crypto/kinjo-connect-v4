@@ -1,4 +1,4 @@
-# Kinjo Connect — V4 (Phase 2A)
+# Kinjo Connect — V4 (Phase 2B)
 
 近所コネクト — a Japanese neighborhood-services marketplace built around a multilingual trust layer. V4 replaces the V3 prototype's frontend-only AI calls with a real auth shell, a typed Prisma schema, and a hardened server-side translation route.
 
@@ -8,7 +8,9 @@
 
 **Phase 1B** polished the marketplace layout (responsive 1-column → 2-column grid), loading skeletons, empty/error states, and provider profile CTA behavior.
 
-**Phase 2A** (current) adds durable conversation creation from the provider profile. Signed-in users can now start a conversation directly from a provider profile page; the app finds or creates an ACTIVE conversation via `POST /api/conversations`. Archived/blocked conversations do not count as reuse. Self-conversations are blocked. The translation/auth/redaction/ratelimit/cost-cap spine from Phase 0 is untouched.
+**Phase 2A** added durable conversation creation from the provider profile. Signed-in users can now start a conversation directly from a provider profile page; the app finds or creates an ACTIVE conversation via `POST /api/conversations`. Archived/blocked conversations do not count as reuse. Self-conversations are blocked. The translation/auth/redaction/ratelimit/cost-cap spine from Phase 0 is untouched.
+
+**Phase 2B** (current) turns translated messages into auditable, register-aware artifacts. `MessageTranslation` now carries a `mode` (`NATURAL` / `POLITE` / `EASY_JA`) and the cache key is `(messageId, target, mode)` so a polite translation and a casual one for the same source can both exist as distinct receipts. `/api/translate` accepts an optional `mode` (default `NATURAL`); `EASY_JA` is restricted to Japanese targets. The redaction / rate-limit / cost-cap spine is preserved exactly. The translate dropdown in the chat UI now exposes a three-mode pill row.
 
 ## Stack
 
@@ -39,7 +41,7 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 - Better Auth session + magic-link sign-in
 - `/api/translate` with full security pipeline
 - `/api/messages` POST + `/api/conversations/[id]/messages` GET
-- Translation cache as a first-class feature (`message_translations` unique on `(message_id, target)`)
+- Translation cache as a first-class feature — `message_translations` unique on `(message_id, target, mode)` (Phase 2B)
 - Per-user daily rate limit + org-wide cost guardrail
 - PII redaction (regex-based, staged disclosure)
 - Audit logs (`audit_logs` table)
@@ -58,7 +60,6 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 - Video uploads
 - Admin dashboard UI (data accessible; no admin pages yet)
 - Realtime chat (polling later; persistence first)
-- Translation modes (NATURAL/POLITE/EASY_JA) and Translation Receipts (schema migration needed; deferred to Phase 2B)
 - Multi-provider translation fallback (Anthropic only)
 - Geospatial ranking (lat/lng nullable)
 - Search relevance / Meilisearch / Algolia
@@ -128,7 +129,7 @@ Plain English, in order:
 1. **Authentication.** The route reads the Better Auth session cookie. No session → 401.
 2. **Authorization.** It loads the requested message and its conversation, then verifies the signed-in user is either the conversation's customer or the provider's user. UI hiding is decoration; this server-side check is the real gate. A non-member → 403, audit row written.
 3. **Same-language short-circuit.** If the requested target equals the message's source language, the original body is returned immediately with confidence 1 and no provider call.
-4. **Cache lookup.** `message_translations` has a unique constraint on `(message_id, target)`. A row hit returns the stored translation with `fromCache: true` — no AI call, no rate-limit consumed, no cost.
+4. **Cache lookup.** `message_translations` has a unique constraint on `(message_id, target, mode)` (Phase 2B). A row hit returns the stored translation with `fromCache: true` — no AI call, no rate-limit consumed, no cost. `NATURAL`, `POLITE`, and `EASY_JA` are cached as separate artifacts because they are not interchangeable.
 5. **Rate limit.** Per-user, per-day, sliding window. Free tier 50/day, providers 200/day, admin unlimited. Limits derived from `user_roles`. Limit hit → 429 with `resetAt`. Phase 0 stores the counter in process memory; one swap-point file (`lib/ratelimit.ts`) makes the Redis migration a drop-in.
 6. **Cost guardrail.** Org-wide daily USD cap. Once exhausted, the route stops calling the provider entirely and returns 503 `cost_capped` on cache misses. Cache hits still served. This is what stops a malicious or buggy client from burning money.
 7. **PII redaction.** Emails, JP postal codes, credit-card-shaped digit runs, phone numbers, and obvious chōme-banchi address forms (numeric `3-2-1` and kanji `三丁目2番1号`) are replaced with `[REDACTED:*]` tokens before the body is sent to Claude. Address tokens are kept in place when the conversation has at least one booking in `ACCEPTED+` status — staged disclosure, not a fake privacy layer. The system prompt instructs the model to preserve `[REDACTED:*]` tokens verbatim.
@@ -138,7 +139,7 @@ Plain English, in order:
    - **`libretranslate`** — placeholder. Returns a clear "not yet implemented" error.
 
    Prompt caching is currently **off** for Phase 0 — re-enabled after pinning a known-good Anthropic SDK version that supports `cache_control` on system content blocks.
-9. **Persistence.** The translation is upserted into `message_translations` (race-safe). Subsequent requests for the same `(message_id, target)` hit step 4.
+9. **Persistence.** The translation is upserted into `message_translations` (race-safe). Subsequent requests for the same `(message_id, target, mode)` hit step 4.
 10. **Audit.** A row is written to `audit_logs` with action `translate.success` (or one of the failure actions). Metadata stores the message id, target, model, token counts, estimated cost cents, redaction counts, and tier — never the raw body.
 11. **Response.** Structured `TranslateResponse` JSON. The frontend depends on the type (`src/types/translate.ts`), not on string shapes or status codes alone.
 
@@ -308,6 +309,18 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] Translating the same message a second time returns `fromCache: true` (no new AI call)
 - [ ] The translate button is only visible to members of the conversation (signed-in customer or provider of that conversation)
 
+### Translation modes (Phase 2B)
+
+- [ ] Translating without picking a mode behaves as before; the receipt shows `ふつう` (NATURAL)
+- [ ] Picking `ていねい` (POLITE) and translating produces a separate cache row from the NATURAL one — the second click on NATURAL is `fromCache: true`, POLITE is `fromCache: false`
+- [ ] Picking `やさしい日本語` (EASY_JA) and translating into `ja-simple` succeeds; receipt shows `EASY_JA`
+- [ ] Picking EASY_JA then translating to a non-Japanese language (e.g. English) falls back to NATURAL silently — no 400 reaches the user (the UI normalizes before sending)
+- [ ] Direct `curl -X POST /api/translate -d '{"messageId":"…","target":"en","mode":"EASY_JA"}'` returns 400 with the EASY_JA-Japanese-only message
+- [ ] Direct `curl … '{"messageId":"…","target":"en","mode":"EMERGENCY"}'` returns 400 with the allowed-modes list
+- [ ] NATURAL and POLITE for the same `(messageId, target)` produce different `message_translations` rows; the unique constraint is `(messageId, target, mode)`
+- [ ] Phase 2A: `POST /api/conversations` still finds-or-creates an ACTIVE conversation from a provider profile
+- [ ] Sign-out still clears the session and bounces you to the marketplace
+
 ### Desktop / tablet / mobile viewports
 
 - [ ] Mobile (375px): single-column card list, full-width search bar, pills scroll horizontally
@@ -315,6 +328,40 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] Desktop (1024px+): container widens to ~1100px, cards appear in 2-column grid
 - [ ] Provider profile page stays centered and readable at all viewport widths (max ~760px content)
 - [ ] Loading skeleton mirrors the actual page structure at all viewports
+
+## Phase 2B — translation receipts & modes (current)
+
+Translation is no longer a black box. Every successful call writes a row to `message_translations` that captures *which* original message was translated, *what* target was requested, *what* register was asked for, *which* provider/model produced it, and *whether* redaction was applied. The cache is the audit log.
+
+**Schema.** `MessageTranslation` gains a `mode TranslationMode` column with default `NATURAL`. The unique constraint moves from `(messageId, target)` → `(messageId, target, mode)`. Migration: `20260512095851_add_translation_mode`. Existing rows backfill to `NATURAL` via the column default and remain unique under the new key.
+
+**Modes (exactly three, by design):**
+
+| Mode | Meaning | Target rule |
+|---|---|---|
+| `NATURAL` | Default fluent translation. Preserves source tone and intent without over-formalizing. | Any |
+| `POLITE` | Respectful, careful register for messages to people the speaker may not know well — a Japanese provider, landlord, city office, school. Social safety, not decoration. | Any |
+| `EASY_JA` | やさしい日本語: short sentences, common kanji only, hiragana for difficult words, no idioms, no unnecessary formality. Not childish. | Japanese only (`ja` or `ja-simple`) |
+
+`EMERGENCY`, `COMPLAINT`, `APOLOGY`, `PROVIDER_SAFE`, `LEGAL`, `MEDICAL`, etc. are intentionally **not** added. Three is the trust-layer surface; more modes are a separate decision.
+
+**API.**
+
+```http
+POST /api/translate
+{ "messageId": "…", "target": "ja", "mode": "POLITE" }   ← mode optional
+```
+
+- Omitting `mode` defaults to `NATURAL` (existing clients keep working unchanged).
+- Unknown `mode` → 400 with the allowed list.
+- `mode: "EASY_JA"` with a non-Japanese `target` → 400.
+- Same-language short-circuit, redaction order, rate limit, cost cap, audit logging — all unchanged.
+
+Response gains `mode: TranslationMode`. Persisted `MessageTranslation` rows carry `mode`. Audit metadata (`translate.success`, cache hit, rate-limit, cost-cap, provider error) includes `mode` for the receipt trail.
+
+**Why three rows for the same message?** Because a polite Japanese sentence and an Easy Japanese sentence are *different communicative acts*, not stylistic preferences. Returning a POLITE row to a request that asked for EASY_JA would be the wrong receipt.
+
+**What's not in Phase 2B.** `ambiguityFlags`, `userConfirmed`, `sourceText`, `sourceLanguage` snapshots on the receipt row, and `backTranslation` are intentionally deferred. The current schema already preserves the original message (`messages.body`, `messages.sourceLanguage`), the translation output, the provider/model, the target, and the redaction flag — that is the receipt. Adding the rest is a separate audit-completeness decision.
 
 ## Phase 1B+ (next)
 

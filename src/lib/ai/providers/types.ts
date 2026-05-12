@@ -3,6 +3,16 @@
 
 export type TranslationProviderName = "mock" | "anthropic" | "libretranslate";
 
+// Mirrors prisma.TranslationMode. Kept as a string union here so this module
+// stays free of a hard dependency on the generated Prisma enum.
+export type TranslationModeInput = "NATURAL" | "POLITE" | "EASY_JA";
+
+export type TranslationProviderInput = {
+  body: string;
+  target: string;
+  mode: TranslationModeInput;
+};
+
 export type TranslationProviderResult = {
   provider: TranslationProviderName;
   translation: string;

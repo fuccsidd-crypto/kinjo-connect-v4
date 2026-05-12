@@ -10,11 +10,12 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "../../env";
-import { TRANSLATION_SYSTEM_PROMPT, targetLanguageDescription } from "../prompts";
+import { TRANSLATION_SYSTEM_PROMPT, targetLanguageDescription, modeInstruction } from "../prompts";
 import {
   attachFailure,
   type TranslationFailure,
   type TranslationFailureCode,
+  type TranslationProviderInput,
   type TranslationProviderResult,
 } from "./types";
 
@@ -97,15 +98,15 @@ function categorizeProviderError(e: unknown): TranslationFailure {
   };
 }
 
-export async function callAnthropic(opts: {
-  body: string;
-  target: string;
-}): Promise<TranslationProviderResult> {
-  const { body, target } = opts;
+export async function callAnthropic(
+  opts: TranslationProviderInput,
+): Promise<TranslationProviderResult> {
+  const { body, target, mode } = opts;
   const model = env.ANTHROPIC_MODEL;
 
   const userContent =
     `Target instruction: ${targetLanguageDescription(target)}\n\n` +
+    `${modeInstruction(mode)}\n\n` +
     `Message body:\n${body}`;
 
   let response;

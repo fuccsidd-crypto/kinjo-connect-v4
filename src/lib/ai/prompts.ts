@@ -5,6 +5,8 @@
 // Japanese for elderly users / non-native speakers) — handled in the same
 // prompt, not as a special model.
 
+import type { TranslationModeInput } from "./providers/types";
+
 const TARGET_GUIDANCE: Record<string, string> = {
   "ja-simple":
     "Rewrite into やさしい日本語 (Plain Japanese): short sentences, common kanji only, hiragana for difficult words, polite but accessible tone. Keep place names and personal names in their original form.",
@@ -14,6 +16,21 @@ export function targetLanguageDescription(target: string): string {
   if (TARGET_GUIDANCE[target]) return TARGET_GUIDANCE[target];
   // Otherwise treat as a plain language code/name (en, English, tl, Tagalog…)
   return `Translate into ${target}.`;
+}
+
+// Register / tone rider appended after the target instruction. Kept short
+// and additive so the cached system prompt does not need to change per mode.
+const MODE_INSTRUCTIONS: Record<TranslationModeInput, string> = {
+  NATURAL:
+    "Register: NATURAL. Translate naturally and accurately. Preserve the intent and tone of the source. Do not make it more formal than the source.",
+  POLITE:
+    "Register: POLITE. Use a respectful and careful register appropriate for addressing someone the speaker may not know well (a Japanese provider, landlord, city office, school, etc.). Avoid sounding rude, demanding, or overly casual. Do not invent honorifics that are not implied by the source.",
+  EASY_JA:
+    "Register: EASY_JA (やさしい日本語). Use simple, accessible Japanese: short sentences, common kanji only, hiragana for difficult words, no idioms, no dense or unnecessarily formal expressions. Do not make it childish. The reader is an adult learner or non-native speaker who needs clarity, not condescension.",
+};
+
+export function modeInstruction(mode: TranslationModeInput): string {
+  return MODE_INSTRUCTIONS[mode];
 }
 
 export const TRANSLATION_SYSTEM_PROMPT = `You are a translator inside Kinjo Connect, a Japanese neighborhood-services marketplace where local customers and service providers from many countries communicate across language gaps.

@@ -10,12 +10,14 @@
 import { env } from "../env";
 import { callMock } from "./providers/mock";
 import { callAnthropic } from "./providers/anthropic";
-import type { TranslationProviderResult } from "./providers/types";
+import type {
+  TranslationProviderInput,
+  TranslationProviderResult,
+} from "./providers/types";
 
-export async function callTranslationModel(opts: {
-  body: string;
-  target: string;
-}): Promise<TranslationProviderResult> {
+export async function callTranslationModel(
+  opts: TranslationProviderInput,
+): Promise<TranslationProviderResult> {
   switch (env.TRANSLATION_PROVIDER) {
     case "mock":
       return callMock(opts);
@@ -33,6 +35,8 @@ export { readTranslationFailure } from "./providers/types";
 export type {
   TranslationFailure,
   TranslationFailureCode,
+  TranslationModeInput,
+  TranslationProviderInput,
   TranslationProviderName,
   TranslationProviderResult,
 } from "./providers/types";

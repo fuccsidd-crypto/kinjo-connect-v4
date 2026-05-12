@@ -12,7 +12,17 @@
 //   - confidence is 1.0 — clearly artificial; the UI's "low confidence"
 //     warning won't fire on mock data.
 
-import type { TranslationProviderResult } from "./types";
+import type { TranslationProviderInput, TranslationProviderResult } from "./types";
+
+// Test seam: most-recent input captured for assertions. Tests can read this
+// to prove that mode was threaded all the way through the dispatcher.
+let _lastInput: TranslationProviderInput | null = null;
+export function _lastMockInput(): TranslationProviderInput | null {
+  return _lastInput;
+}
+export function _resetMockProbe() {
+  _lastInput = null;
+}
 
 // Realistic translations for the three demo conversation messages seeded by
 // prisma/seed.ts. Keyed by the exact source body. Add more as the seed set
@@ -49,14 +59,18 @@ function detectSourceLanguage(body: string): string {
   return "und";
 }
 
-export async function callMock(opts: {
-  body: string;
-  target: string;
-}): Promise<TranslationProviderResult> {
-  const { body, target } = opts;
+export async function callMock(
+  opts: TranslationProviderInput,
+): Promise<TranslationProviderResult> {
+  const { body, target, mode } = opts;
+  _lastInput = { body, target, mode };
   const seeded = SEED_TRANSLATIONS[body]?.[target];
+  // Mode tag is only attached to the labeled fallback path so the realistic
+  // seeded translations stay byte-identical to existing test expectations.
+  // The persisted MessageTranslation row carries the authoritative mode.
+  const modeTag = mode === "NATURAL" ? "" : `:${mode}`;
   const translation =
-    seeded ?? `[MOCK ${target}] ${body}`;
+    seeded ?? `[MOCK ${target}${modeTag}] ${body}`;
 
   return {
     provider: "mock",

@@ -84,6 +84,16 @@ enum DataSource {
   IMPORTED
 }
 
+// Translation register / tone. NATURAL is the default fluent translation.
+// POLITE adds careful, respectful framing for messages to people one does
+// not know well. EASY_JA renders into やさしい日本語 (Plain Japanese) and is
+// only valid when the target language is Japanese.
+enum TranslationMode {
+  NATURAL
+  POLITE
+  EASY_JA
+}
+
 // ─── Auth tables (Better Auth) ──────────────────────────────────────────────
 
 model User {
@@ -336,12 +346,15 @@ model Message {
   @@map("messages")
 }
 
-// First-class translation cache. (message_id, target) is the cache key.
-// `target` is a free string so やさしい日本語 ("ja-simple") fits without migration.
+// First-class translation cache and receipt. (message_id, target, mode) is
+// the cache key — NATURAL and POLITE for the same message+target are not
+// interchangeable, so they must be cached as separate artifacts.
+// `target` is a free string so "ja-simple" still fits without migration.
 model MessageTranslation {
   id             String   @id @default(cuid())
   messageId      String
   target         String
+  mode             TranslationMode @default(NATURAL)
   translatedBody String
   provider       String   // "anthropic"
   modelUsed      String?
@@ -352,7 +365,7 @@ model MessageTranslation {
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
-  @@unique([messageId, target])
+  @@unique([messageId, target, mode])
   @@index([target])
   @@map("message_translations")
 }

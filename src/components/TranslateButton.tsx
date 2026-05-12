@@ -6,7 +6,18 @@
 
 import { useState } from "react";
 import { LANG_OPTIONS } from "@/lib/data";
-import type { TranslateResponse, TranslateErrorResponse } from "@/types/translate";
+import type {
+  TranslateResponse,
+  TranslateErrorResponse,
+  TranslationMode,
+} from "@/types/translate";
+import { isJapaneseTarget } from "@/types/translate";
+
+const MODE_LABELS: Record<TranslationMode, string> = {
+  NATURAL: "ふつう",
+  POLITE: "ていねい",
+  EASY_JA: "やさしい日本語",
+};
 
 type State =
   | { kind: "idle" }
@@ -16,16 +27,21 @@ type State =
 
 export function TranslateButton({ messageId }: { messageId: string }) {
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<TranslationMode>("NATURAL");
   const [state, setState] = useState<State>({ kind: "idle" });
 
   const translate = async (target: string) => {
     setOpen(false);
+    // EASY_JA only makes sense for Japanese targets; silently fall back to
+    // NATURAL when the user picks EASY_JA then translates to e.g. English.
+    const effectiveMode: TranslationMode =
+      mode === "EASY_JA" && !isJapaneseTarget(target) ? "NATURAL" : mode;
     setState({ kind: "loading", target });
     try {
       const res = await fetch("/api/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messageId, target }),
+        body: JSON.stringify({ messageId, target, mode: effectiveMode }),
       });
       if (!res.ok) {
         const errBody = (await res.json()) as TranslateErrorResponse;
@@ -82,11 +98,54 @@ export function TranslateButton({ messageId }: { messageId: string }) {
             boxShadow: "0 8px 24px rgba(0,0,0,0.12)",
             padding: 6,
             zIndex: 50,
-            minWidth: 180,
-            maxHeight: 280,
+            minWidth: 200,
+            maxHeight: 320,
             overflowY: "auto",
           }}
         >
+          <div
+            style={{
+              display: "flex",
+              gap: 4,
+              padding: "6px 8px 8px",
+              borderBottom: "1px solid #F0F2F7",
+              marginBottom: 4,
+            }}
+          >
+            {(Object.keys(MODE_LABELS) as TranslationMode[]).map((m) => {
+              const selected = mode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMode(m);
+                  }}
+                  title={
+                    m === "EASY_JA"
+                      ? "やさしい日本語 (Japanese targets only)"
+                      : m === "POLITE"
+                        ? "ていねいな言い回し"
+                        : "ふつうの翻訳"
+                  }
+                  style={{
+                    flex: 1,
+                    background: selected ? "#EEF3FB" : "transparent",
+                    border: selected ? "1px solid #4A7FD4" : "1px solid #E8ECF4",
+                    borderRadius: 8,
+                    padding: "4px 6px",
+                    fontSize: 11,
+                    color: selected ? "#1A56DB" : "#4A5568",
+                    cursor: "pointer",
+                    fontWeight: selected ? 600 : 500,
+                  }}
+                >
+                  {MODE_LABELS[m]}
+                </button>
+              );
+            })}
+          </div>
           {LANG_OPTIONS.map((lang) => (
             <button
               key={lang.code}
@@ -127,6 +186,9 @@ export function TranslateButton({ messageId }: { messageId: string }) {
         >
           <div style={{ fontSize: 11, color: "#4A7FD4", fontWeight: 600, marginBottom: 4 }}>
             🌐 → {state.result.target}
+            <span style={{ marginLeft: 6, color: "#718096", fontWeight: 500 }}>
+              · {MODE_LABELS[state.result.mode]}
+            </span>
             {state.result.fromCache && (
               <span style={{ marginLeft: 6, color: "#A0AEC0", fontWeight: 500 }}>(cached)</span>
             )}
