@@ -1,10 +1,14 @@
-# Kinjo Connect — V4 (Phase 1A)
+# Kinjo Connect — V4 (Phase 2A)
 
 近所コネクト — a Japanese neighborhood-services marketplace built around a multilingual trust layer. V4 replaces the V3 prototype's frontend-only AI calls with a real auth shell, a typed Prisma schema, and a hardened server-side translation route.
 
 **Phase 0** built the boring spine: auth, seeded providers, seeded conversation, hardened `/api/translate` with cache/ratelimit/cost-cap/redaction, and a pluggable translation provider (`mock` default, `anthropic` when credits are loaded).
 
-**Phase 1A** (current) restores the V3 marketplace identity on top of the Phase 0 spine: DB-backed provider browsing, filtering, search, sort, profile pages, and a versioned trust score. The conversations list moved from `/` to `/messages`; the homepage is now the public marketplace. Translation, auth, and chat behavior from Phase 0 are unchanged.
+**Phase 1A** restores the V3 marketplace identity on top of the Phase 0 spine: DB-backed provider browsing, filtering, search, sort, profile pages, and a versioned trust score. The conversations list moved from `/` to `/messages`; the homepage is now the public marketplace. Translation, auth, and chat behavior from Phase 0 are unchanged.
+
+**Phase 1B** polished the marketplace layout (responsive 1-column → 2-column grid), loading skeletons, empty/error states, and provider profile CTA behavior.
+
+**Phase 2A** (current) adds durable conversation creation from the provider profile. Signed-in users can now start a conversation directly from a provider profile page; the app finds or creates an ACTIVE conversation via `POST /api/conversations`. Archived/blocked conversations do not count as reuse. Self-conversations are blocked. The translation/auth/redaction/ratelimit/cost-cap spine from Phase 0 is untouched.
 
 ## Stack
 
@@ -30,7 +34,7 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 
 ## What's real vs. mocked vs. deferred
 
-**Real (Phase 0 + 1A):**
+**Real (Phase 0 + 1A + 2A):**
 - Postgres schema and migrations (all V4 tables present)
 - Better Auth session + magic-link sign-in
 - `/api/translate` with full security pipeline
@@ -40,6 +44,7 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 - PII redaction (regex-based, staged disclosure)
 - Audit logs (`audit_logs` table)
 - **Marketplace (Phase 1A):** DB-backed provider list/profile, category/language/area filters, text search, sortable (trust/rate/response-time/newest), versioned trust score, public `/api/providers` + `/api/providers/[id]`. Public read; messaging stays auth-gated.
+- **Conversation creation (Phase 2A):** `POST /api/conversations` — authenticated find-or-create. Only ACTIVE conversations are reused; ARCHIVED/BLOCKED do not count. Self-conversations (provider trying to contact their own profile) are blocked (403). `requestId` is null for profile-initiated conversations; the Request creation flow is deferred to Phase 2B.
 
 **Seeded (clearly marked `source: SEED`):**
 - 7 V3 providers (Arun, Maria, Kenji, Thanh, Yuki, Raj, Sakura)
@@ -49,15 +54,18 @@ The mock provider is exempt from the org-wide cost guardrail (since no real cost
 **Deferred (schema-ready, not yet implemented):**
 - Stripe Connect logic (fields kept; no payment flows)
 - Phone OTP (schema kept; magic-link only for now)
-- Provider profile page, request creation flow, video uploads
+- Formal request creation flow (Request model exists; UI deferred to Phase 2B)
+- Video uploads
 - Admin dashboard UI (data accessible; no admin pages yet)
 - Realtime chat (polling later; persistence first)
+- Translation modes (NATURAL/POLITE/EASY_JA) and Translation Receipts (schema migration needed; deferred to Phase 2B)
 - Multi-provider translation fallback (Anthropic only)
 - Geospatial ranking (lat/lng nullable)
 - Search relevance / Meilisearch / Algolia
 - File/photo attachments on messages
 - DB-backed quick replies (still hardcoded, marked TODO)
 - Production email provider for magic links (dev `console.log` only)
+- DB unique constraint for (customerId, providerId, ACTIVE) — Phase 2A uses Serializable transaction as best-effort
 
 ## Local setup
 
@@ -158,13 +166,14 @@ src/
       auth/[...all]/route.ts     ← Better Auth catch-all
       translate/route.ts         ← the hardened endpoint
       messages/route.ts          ← POST send
+      conversations/route.ts     ← POST find-or-create (Phase 2A)
       conversations/[id]/messages/route.ts  ← GET load
       providers/route.ts         ← GET marketplace list (public)
       providers/[id]/route.ts    ← GET provider profile (public)
   components/
     ChatView.tsx                 ← message list + send box (client)
     TranslateButton.tsx          ← per-message translate dropdown (client)
-    marketplace/                 ← Phase 1A UI
+    marketplace/                 ← Phase 1A/2A UI
       ProviderCard.tsx
       TrustMeter.tsx
       VouchList.tsx
@@ -174,6 +183,7 @@ src/
       SortSelector.tsx           ← client select
       EmptyState.tsx
       ErrorState.tsx
+      StartConversationButton.tsx ← Phase 2A: initiates conversation from profile
   lib/
     env.ts                       ← validated env vars
     db.ts                        ← Prisma singleton
@@ -190,13 +200,14 @@ src/
         types.ts                 ← shared TranslationProviderResult / failure shape
         mock.ts                  ← zero-cost dev provider
         anthropic.ts             ← Anthropic SDK adapter with error categorization
-    providers/                   ← Phase 1A canonical pipeline
+    providers/                   ← Phase 1A/2A canonical pipeline
       types.ts                   ← ProviderListItem, ProviderProfile, ProviderFilters, ProviderSort
       filters.ts                 ← parseProviderFilters: bounded, whitelisted, clamped
       trust.ts                   ← computeTrustScore + TRUST_SCORE_VERSION
       query.ts                   ← buildProviderListWhere / buildProviderListOrderBy
       serializers.ts             ← serializePublicProvider / serializePublicProviderProfile
       service.ts                 ← listPublicProviders / getPublicProviderProfile
+      cta.ts                     ← resolveProviderCtaState (pure): sign_in / open_conversation / start_conversation
   types/
     translate.ts                 ← TranslateResponse, TranslateErrorResponse
 
@@ -212,6 +223,8 @@ tests/
   providers.serializers.test.ts  ← public-field projection (forbidden-field assertions)
   providers.api.list.test.ts     ← /api/providers e2e
   providers.api.profile.test.ts  ← /api/providers/[id] e2e
+  providers.profile.cta.test.ts  ← resolveProviderCtaState pure-function coverage
+  conversations.create.test.ts   ← POST /api/conversations auth, validation, find-or-create, audit
 ```
 
 ## Honest scope notes
@@ -222,7 +235,7 @@ tests/
 - **Magic-link emails are printed to the console.** Wire Resend/Postmark/SES before anyone outside dev signs in.
 - **Quick replies are hardcoded.** Phase 1 moves them to a DB table keyed by category.
 
-## Phase 1A — marketplace (current)
+## Phase 2A — conversation creation (current)
 
 The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts`) feeds both the homepage and `/api/providers`, so the two surfaces cannot drift on filter, sort, trust math, or field projection.
 
@@ -231,9 +244,10 @@ The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /` (page) | public | Marketplace list with q / category / language / prefecture / city / sort / limit. |
-| `GET /providers/[id]` (page) | public | Provider profile: skills, languages, areas, trust meter, vouches. |
+| `GET /providers/[id]` (page) | public | Provider profile: skills, languages, areas, trust meter, vouches. CTA: sign-in / open existing / start new. |
 | `GET /api/providers` | public | Same data as the homepage in JSON. Echoes parsed filters. |
 | `GET /api/providers/[id]` | public | Provider profile JSON. 404 for unknown or oversized ids. |
+| `POST /api/conversations` | **auth** | Find-or-create ACTIVE conversation between caller and a provider. Returns `{ conversationId, created }`. |
 | `GET /messages` (page) | **auth** | Conversation list (was `/` in Phase 0). |
 | `GET /conversations/[id]` (page) | **auth** | Chat (unchanged from Phase 0). |
 
@@ -243,7 +257,7 @@ The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts
 
 **Query-param hardening.** `parseProviderFilters` trims/collapses whitespace, caps `q` at 80 chars, caps facets at 64 chars, whitelists `sort` against a fixed set (default `trust`), and clamps `limit` to `[1, 50]` (default 24). Malformed inputs fall back safely, never throw.
 
-**CTA truthfulness.** The provider profile never silently creates conversations or requests. If a conversation between the signed-in user and this provider already exists, the CTA deep-links into it. Otherwise the CTA is disabled with "依頼を送る（次フェーズで対応予定）". Anonymous visitors see "サインインして問い合わせる" → `/sign-in`.
+**CTA behavior (Phase 2A).** The provider profile CTA has three states: anonymous visitors see "サインインして問い合わせる" → `/sign-in`; signed-in users with an existing ACTIVE conversation see "メッセージを開く" → `/conversations/[id]`; signed-in users without an active conversation see "問い合わせる" — clicking it calls `POST /api/conversations` to find-or-create a conversation and redirects. Archived/blocked conversations do not count as active reuse.
 
 ## Manual smoke-test checklist
 
@@ -265,8 +279,8 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] No `email`, `phone`, `userId`, or Stripe fields visible anywhere in page source
 - [ ] Vouch list shows voucher display name only — no internal `source` or `note` fields
 - [ ] **Anonymous CTA:** "サインインして問い合わせる" → navigates to `/sign-in`
-- [ ] **Signed-in, existing conversation:** "メッセージを開く" → deep-links to `/conversations/[id]`
-- [ ] **Signed-in, no conversation:** CTA is disabled; hint text explains next-phase deferral
+- [ ] **Signed-in, existing ACTIVE conversation:** "メッセージを開く" → deep-links to `/conversations/[id]`
+- [ ] **Signed-in, no active conversation:** "問い合わせる" button is shown (active, not disabled)
 - [ ] Back link → returns to marketplace (`/`)
 
 ### Auth gates
@@ -276,13 +290,23 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] `/conversations/[id]` with a conversation you're not a member of returns an access-denied message (no redirect loop)
 - [ ] `/conversations/[id]` with a valid membership shows message history
 
+### Conversation creation (Phase 2A)
+
+- [ ] **Signed-in + no conversation:** provider profile shows "問い合わせる" button; clicking it creates a conversation and redirects to `/conversations/[id]`
+- [ ] **Repeated click:** clicking "問い合わせる" again reuses the existing ACTIVE conversation — no duplicate created; same `/conversations/[id]` returned
+- [ ] **Signed-in + existing ACTIVE conversation:** profile shows "メッセージを開く" linking directly to the existing conversation
+- [ ] **Self-provider attempt:** sign in as a provider user, open your own profile — "問い合わせる" returns a 403 and no conversation is created
+- [ ] **Signed-out:** "問い合わせる" is not visible; CTA is "サインインして問い合わせる" → `/sign-in`
+- [ ] After conversation created, `/messages` shows the new conversation in the list
+- [ ] `/conversations/[id]` is still membership-gated — a different signed-in user cannot open the conversation
+
 ### Translation (mock provider)
 
 - [ ] In a conversation, pressing 🌐 翻訳 on a message calls `/api/translate`
 - [ ] Response shows `[MOCK en]` prefix (or realistic mock translation for seeded messages)
 - [ ] A yellow "Mock provider" warning banner appears in the UI
 - [ ] Translating the same message a second time returns `fromCache: true` (no new AI call)
-- [ ] The translate button is absent or disabled for messages you did not send or receive in the conversation
+- [ ] The translate button is only visible to members of the conversation (signed-in customer or provider of that conversation)
 
 ### Desktop / tablet / mobile viewports
 

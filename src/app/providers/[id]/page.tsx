@@ -1,14 +1,22 @@
 // Provider profile — public read.
 //
-// Same canonical pipeline as the homepage and /api/providers. Honest CTAs:
-//   - signed-out: "サインインしてメッセージ" (link to /sign-in)
-//   - signed-in + existing conversation with this provider: deep link to it
-//   - signed-in + no conversation yet: disabled CTA labelled "依頼作成は
-//     次フェーズで対応予定" — we do not silently create fake requests or
-//     conversations. Honest UX over fake interaction loops.
+// Same canonical pipeline as the homepage and /api/providers. The page itself
+// never creates a conversation on render; conversation creation is explicit,
+// happening only when the signed-in visitor clicks StartConversationButton,
+// which calls POST /api/conversations (find-or-create on ACTIVE).
+//
+// CTA states (resolved by lib/providers/cta.ts):
+//   - anonymous visitor → "サインインして問い合わせる" link to /sign-in
+//   - signed-in + existing ACTIVE conversation → "メッセージを開く" deep link
+//   - signed-in + no ACTIVE conversation → StartConversationButton, which on
+//     click POSTs to /api/conversations and routes to /conversations/{id}.
+//
+// Archived/blocked conversations do not count as active reuse — a fresh ACTIVE
+// conversation is created instead.
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ConversationStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth-helpers";
 import { getPublicProviderProfile } from "@/lib/providers/service";
@@ -16,6 +24,7 @@ import { resolveProviderCtaState } from "@/lib/providers/cta";
 import { TrustMeter } from "@/components/marketplace/TrustMeter";
 import { LanguageBadges } from "@/components/marketplace/LanguageBadges";
 import { VouchList } from "@/components/marketplace/VouchList";
+import { StartConversationButton } from "@/components/marketplace/StartConversationButton";
 
 function formatRate(yen: number): string {
   return `¥${yen.toLocaleString("ja-JP")}/時`;
@@ -39,17 +48,18 @@ export default async function ProviderProfilePage({
 
   const user = await getSessionUser();
 
-  // CTA wiring: only deep-link to an existing conversation; never create one.
+  // CTA wiring: only reuse ACTIVE conversations. Archived/blocked conversations
+  // do not count — the user should be able to start a fresh one.
   let existingConversationId: string | null = null;
   if (user) {
     const conv = await prisma.conversation.findFirst({
-      where: { customerId: user.id, providerId: profile.id },
+      where: { customerId: user.id, providerId: profile.id, status: ConversationStatus.ACTIVE },
       select: { id: true },
       orderBy: { updatedAt: "desc" },
     });
     existingConversationId = conv?.id ?? null;
   }
-  const ctaState = resolveProviderCtaState(user?.id ?? null, existingConversationId);
+  const ctaState = resolveProviderCtaState(user?.id ?? null, existingConversationId, profile.id);
 
   const name = profile.displayNameJa ?? profile.displayName;
   const subName = profile.displayNameJa ? profile.displayName : null;
@@ -165,14 +175,7 @@ export default async function ProviderProfilePage({
               サインインして問い合わせる
             </Link>
           ) : (
-            <button type="button" disabled style={disabledButton}>
-              依頼を送る（次フェーズで対応予定）
-            </button>
-          )}
-          {ctaState.kind === "disabled_next_phase" && (
-            <div style={{ fontSize: 11, color: "#A0AEC0", marginTop: 8, lineHeight: 1.6 }}>
-              リクエスト作成フローは次のフェーズで実装予定です。現時点では既存の会話のみ開けます。
-            </div>
+            <StartConversationButton providerId={ctaState.providerId} />
           )}
         </div>
       </section>
@@ -268,14 +271,3 @@ const primaryButton: React.CSSProperties = {
   cursor: "pointer",
 };
 
-const disabledButton: React.CSSProperties = {
-  display: "inline-block",
-  background: "#EDF2F7",
-  color: "#A0AEC0",
-  border: "none",
-  borderRadius: 12,
-  padding: "12px 18px",
-  fontSize: 14,
-  fontWeight: 700,
-  cursor: "not-allowed",
-};

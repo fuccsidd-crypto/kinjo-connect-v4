@@ -13,6 +13,8 @@ type AuditAction =
   | "translate.cost_capped"
   | "translate.provider_error"
   | "message.send"
+  | "conversation.created"
+  | "conversation.reused"
   | "auth.signin_request"
   | "report.filed"
   | "block.created"
