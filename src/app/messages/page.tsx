@@ -9,6 +9,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth-helpers";
+import { SignOutButton } from "@/components/SignOutButton";
 
 export default async function MessagesPage() {
   const user = await getSessionUser();
@@ -60,22 +61,7 @@ export default async function MessagesPage() {
           <div style={{ fontWeight: 800, fontSize: 18 }}>メッセージ</div>
           <div style={{ fontSize: 12, color: "#A0AEC0", marginTop: 2 }}>{user.email}</div>
         </div>
-        <form action="/api/auth/sign-out" method="POST">
-          <button
-            type="submit"
-            style={{
-              background: "#fff",
-              border: "1px solid #EDF2F7",
-              borderRadius: 10,
-              padding: "8px 12px",
-              fontSize: 12,
-              color: "#4A5568",
-              cursor: "pointer",
-            }}
-          >
-            サインアウト
-          </button>
-        </form>
+        <SignOutButton />
       </header>
 
       {conversations.length === 0 ? (

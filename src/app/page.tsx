@@ -22,6 +22,7 @@ import { SearchBar } from "@/components/marketplace/SearchBar";
 import { SortSelector } from "@/components/marketplace/SortSelector";
 import { EmptyState } from "@/components/marketplace/EmptyState";
 import { ErrorState } from "@/components/marketplace/ErrorState";
+import { SignOutButton } from "@/components/SignOutButton";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -110,22 +111,7 @@ export default async function HomePage({
               >
                 メッセージ
               </Link>
-              <form action="/api/auth/sign-out" method="POST">
-                <button
-                  type="submit"
-                  style={{
-                    background: "#fff",
-                    border: "1px solid #EDF2F7",
-                    borderRadius: 10,
-                    padding: "8px 12px",
-                    fontSize: 12,
-                    color: "#4A5568",
-                    cursor: "pointer",
-                  }}
-                >
-                  サインアウト
-                </button>
-              </form>
+              <SignOutButton />
             </>
           ) : (
             <Link
