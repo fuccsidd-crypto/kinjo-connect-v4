@@ -25,13 +25,22 @@ type State =
   | { kind: "shown"; result: TranslateResponse }
   | { kind: "error"; message: string };
 
-export function TranslateButton({ messageId }: { messageId: string }) {
-  const [open, setOpen] = useState(false);
+export function TranslateButton({
+  messageId,
+  open,
+  onOpenChange,
+  align = "left",
+}: {
+  messageId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  align?: "left" | "right";
+}) {
   const [mode, setMode] = useState<TranslationMode>("NATURAL");
   const [state, setState] = useState<State>({ kind: "idle" });
 
   const translate = async (target: string) => {
-    setOpen(false);
+    onOpenChange(false);
     // EASY_JA only makes sense for Japanese targets; silently fall back to
     // NATURAL when the user picks EASY_JA then translates to e.g. English.
     const effectiveMode: TranslationMode =
@@ -67,12 +76,13 @@ export function TranslateButton({ messageId }: { messageId: string }) {
   };
 
   return (
-    <div style={{ position: "relative", display: "inline-block" }}>
+    <div style={{ position: "relative", display: "inline-block", zIndex: 41 }}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => onOpenChange(!open)}
         disabled={state.kind === "loading"}
         aria-label="翻訳"
+        aria-expanded={open}
         style={{
           background: "transparent",
           border: "none",
@@ -92,7 +102,7 @@ export function TranslateButton({ messageId }: { messageId: string }) {
           style={{
             position: "absolute",
             top: "100%",
-            left: 0,
+            ...(align === "right" ? { right: 0 } : { left: 0 }),
             background: "#fff",
             borderRadius: 12,
             boxShadow: "0 8px 24px rgba(0,0,0,0.12)",
@@ -146,7 +156,7 @@ export function TranslateButton({ messageId }: { messageId: string }) {
               );
             })}
           </div>
-          {LANG_OPTIONS.map((lang) => (
+          {LANG_OPTIONS.filter((lang) => lang.code !== "ja-simple").map((lang) => (
             <button
               key={lang.code}
               type="button"

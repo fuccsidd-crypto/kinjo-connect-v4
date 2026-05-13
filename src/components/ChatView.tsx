@@ -23,6 +23,7 @@ export function ChatView({
   const [messages, setMessages] = useState<ClientMessage[]>(initialMessages);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [openPopoverMessageId, setOpenPopoverMessageId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -53,6 +54,15 @@ export function ChatView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 180px)" }}>
+      {/* Backdrop: closes the open translation dropdown on outside click */}
+      {openPopoverMessageId !== null && (
+        <div
+          aria-hidden="true"
+          style={{ position: "fixed", inset: 0, zIndex: 40 }}
+          onClick={() => setOpenPopoverMessageId(null)}
+        />
+      )}
+
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: 12 }}>
         {messages.map((m) => {
           const mine = m.senderId === currentUserId;
@@ -91,7 +101,12 @@ export function ChatView({
                 </div>
               </div>
               <div style={{ marginTop: 4 }}>
-                <TranslateButton messageId={m.id} />
+                <TranslateButton
+                  messageId={m.id}
+                  open={openPopoverMessageId === m.id}
+                  onOpenChange={(v) => setOpenPopoverMessageId(v ? m.id : null)}
+                  align={mine ? "right" : "left"}
+                />
               </div>
             </div>
           );
