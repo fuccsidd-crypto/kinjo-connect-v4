@@ -34,9 +34,13 @@ export function TrustMeter({
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           {verified && (
+            // Provider.verificationStatus === VERIFIED means the provider's
+            // public profile/listing has been approved for display. It does
+            // NOT mean identity was verified, background was checked, or a
+            // manual Kinjo trust review occurred. Wording must reflect that.
             <span
-              aria-label="本人確認済み"
-              title="本人確認済み"
+              aria-label="プロフィール承認済み"
+              title="プロフィール承認済み"
               style={{
                 display: "inline-flex",
                 alignItems: "center",

@@ -321,6 +321,25 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] Phase 2A: `POST /api/conversations` still finds-or-creates an ACTIVE conversation from a provider profile
 - [ ] Sign-out still clears the session and bounces you to the marketplace
 
+### Trust Passport v0 (Phase 3A)
+
+- [ ] Provider profile page renders the **信頼パスポート** section below the trust meter and above 対応分野
+- [ ] **Contact rows** — メール確認 / 電話番号確認 show 確認済み (verified, green dot) when the underlying user flags are true; 未登録 (muted) otherwise. The raw email/phone value is never visible.
+- [ ] **対応エリア登録** — when at least one ServiceArea exists shows 本人記入 (self-declared, neutral tone), with detail listing count. With no areas, shows 未登録.
+- [ ] **本人確認** — always shows 未対応 with a "現時点では未対応" detail line. Never shows 本人確認済み or ID checked anywhere.
+- [ ] **Kinjo完了案件** — uses the dedicated `earned` (amber) tone with `実績 N件` when count > 0; `実績なし` (muted) when count is 0. Detail line notes "プラットフォーム記録".
+- [ ] **資格・ライセンス / ポートフォリオ** — always 未対応 (muted), with "登録のしくみは現時点では未対応" detail.
+- [ ] **Kinjoによる信頼レビュー** — always 未対応. Never shows "Kinjo-reviewed" or "Kinjoスタッフ確認済み".
+- [ ] **掲載ステータス** — uses its own `approved` (blue) tone with プロフィール承認済み when `Provider.verificationStatus === VERIFIED`. Distinct color/pill from the green `verified` tone used for contact rows, so listing approval cannot be visually misread as identity verification.
+- [ ] Minimal-data provider (no bio, no areas, no skills, unverified user, no completed jobs) — every row renders as 未登録 or 未対応 with muted tone; the page does NOT look broken.
+- [ ] TrustMeter no longer renders 本人確認済み. The aria-label / tooltip on its green check now reads プロフィール承認済み (or the badge is hidden when not approved).
+- [ ] **Privacy inspection (API):** `curl http://localhost:3000/api/providers/<id> | jq` — response contains `provider.trustPassport.passportVersion === 1` and contains no `email`, `phone`, `userId`, `user`, `stripeCustomerId`, `stripeAccountId`, `paymentAccountId`, `lat`, `lng`, `legalName`, `address`, `dob`, `birthdate`, `documentNumber`, `verificationNotes`, `internalNotes`, `note`, `voucherUserId`, or `source` keys at any depth.
+- [ ] **Anti-overclaim grep:** the page HTML and API JSON contain none of: 本人確認済み, Kinjoスタッフ確認済み, Kinjo-reviewed, trusted, fully verified, address verified, ID checked, certified.
+- [ ] **Regression sweep:** homepage marketplace cards load unchanged; provider profile CTA still works for anonymous (→ /sign-in), signed-in with active conversation (→ open), signed-in without (→ POST /api/conversations); `POST /api/conversations` still finds-or-creates; existing conversation translation in NATURAL / POLITE / EASY_JA still works; sign-out still works.
+- [ ] **Mobile (375px):** Trust Passport rows stack cleanly within the 760px content column; pills don't overflow; no horizontal scroll on the section.
+- [ ] **Tablet/desktop (≥768):** profile column stays centered at ~760px; Trust Passport does not stretch wider than surrounding sections.
+- [ ] **After `pnpm build`:** if `next-env.d.ts` is dirty (`./.next/dev/types` ↔ `./.next/types` churn), restore with `git restore next-env.d.ts` before committing.
+
 ### Desktop / tablet / mobile viewports
 
 - [ ] Mobile (375px): single-column card list, full-width search bar, pills scroll horizontally

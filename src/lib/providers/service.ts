@@ -65,6 +65,15 @@ const PUBLIC_PROFILE_SELECT = {
     orderBy: { createdAt: "desc" } as const,
     take: 50,
   },
+  // Trust Passport v0 — narrow user select. ONLY the two booleans needed for
+  // contact-verification evidence. Never select email/phone/userId/stripe ids.
+  // Widening this select is the single most likely way to leak PII; do not.
+  user: {
+    select: {
+      emailVerified: true,
+      phoneVerified: true,
+    },
+  },
 } satisfies Prisma.ProviderSelect;
 
 // Lightweight select for trust-sort pass 1 (scoring fields only).

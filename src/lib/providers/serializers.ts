@@ -15,9 +15,11 @@ import {
   TRUST_SCORE_VERSION,
 } from "./trust";
 import type {
+  ProfileListingStatus,
   ProviderListItem,
   ProviderProfile,
   PublicVouch,
+  TrustPassport,
 } from "./types";
 
 export type ProviderListRow = {
@@ -40,11 +42,19 @@ export type ProviderListRow = {
 
 // `vouchesReceived` is the real Prisma relation name on the Provider model.
 // The public output key is still `vouches` (see serializePublicProviderProfile).
+//
+// `user` here is INTENTIONALLY narrowed to only the two booleans needed for
+// Trust Passport v0 contact verification. The full User row must never reach
+// this layer — see service.ts PUBLIC_PROFILE_SELECT.
 export type ProviderProfileRow = ProviderListRow & {
   vouchesReceived: {
     id: string;
     voucher: { displayName: string | null };
   }[];
+  user: {
+    emailVerified: boolean;
+    phoneVerified: boolean;
+  };
 };
 
 function avgRatingFromRows(rows: { rating: number }[]): number | null {
@@ -104,5 +114,73 @@ export function serializePublicProviderProfile(
     id: v.id,
     voucherDisplayName: v.voucher.displayName,
   }));
-  return { ...list, vouches };
+  const trustPassport = buildTrustPassport(p);
+  return { ...list, vouches, trustPassport };
+}
+
+// Map Provider.verificationStatus to the NARROW public profile/listing status.
+//
+// This mapping is intentionally NOT "VERIFIED → reviewed" and NOT
+// "VERIFIED → identity verified". verificationStatus, in this codebase,
+// means the provider profile/listing has been approved for public display.
+// It does NOT mean Kinjo manually reviewed trust, ran a background check,
+// audited completed jobs, or verified identity documents.
+//
+// REJECTED and SUSPENDED collapse to "not_approved" alongside UNVERIFIED so
+// that public output does not leak internal moderation state.
+function profileListingStatusFor(
+  v: ProviderVerificationStatus,
+): ProfileListingStatus {
+  if (v === "VERIFIED") return "approved";
+  if (v === "PENDING") return "pending";
+  return "not_approved";
+}
+
+// Pure resolver. Takes the narrow ProviderProfileRow and returns the v0
+// Trust Passport. No DB calls, no side effects, deterministic.
+//
+// Anti-overclaim invariants enforced here:
+//   - identity.idCheck                       always "unavailable"
+//   - kinjoReview.status                     always "unavailable"
+//   - skillEvidence.certificates / portfolio always "unavailable" + count 0
+// These are not derived from verificationStatus — the workflows do not exist.
+export function buildTrustPassport(p: ProviderProfileRow): TrustPassport {
+  const emailVerified = p.user.emailVerified ? "verified" : "not_provided";
+  const phoneVerified = p.user.phoneVerified ? "verified" : "not_provided";
+  const serviceAreaListed =
+    p.serviceAreas.length > 0 ? "self_declared" : "not_provided";
+
+  const categoryCount = new Set(p.skills.map((s) => s.category.slug)).size;
+
+  return {
+    passportVersion: 1,
+    basicProfile: {
+      hasDisplayName: typeof p.displayName === "string" && p.displayName.length > 0,
+      hasBio: typeof p.bio === "string" && p.bio.length > 0,
+      languageCount: p.languages.length,
+      serviceAreaCount: p.serviceAreas.length,
+      categoryCount,
+    },
+    contact: {
+      emailVerified,
+      phoneVerified,
+    },
+    localPresence: {
+      serviceAreaListed,
+    },
+    identity: {
+      idCheck: "unavailable",
+    },
+    skillEvidence: {
+      completedJobsCount: p.completedJobsCount,
+      certificates: { status: "unavailable", count: 0 },
+      portfolio: { status: "unavailable", count: 0 },
+    },
+    kinjoReview: {
+      status: "unavailable",
+    },
+    profileListing: {
+      status: profileListingStatusFor(p.verificationStatus),
+    },
+  };
 }

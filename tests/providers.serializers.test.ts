@@ -11,16 +11,33 @@ import {
   type ProviderProfileRow,
 } from "../src/lib/providers/serializers";
 
+// EXACT-key forbidden list. Substring matching would incorrectly flag the
+// SAFE derived booleans emailVerified / phoneVerified, which are part of
+// the Trust Passport contract — those must remain allowed.
 const FORBIDDEN_FIELDS = [
   "email",
   "phone",
   "userId",
+  "customerId",
   "user",
   "stripeCustomerId",
   "stripeAccountId",
+  "paymentAccountId",
   "createdAt",
   "updatedAt",
   "source",
+  "note",
+  "voucherUserId",
+  "lat",
+  "lng",
+  "legalName",
+  "address",
+  "exactAddress",
+  "dob",
+  "birthdate",
+  "documentNumber",
+  "verificationNotes",
+  "internalNotes",
   "user_id",
   "stripe_customer_id",
   "stripe_account_id",
@@ -122,6 +139,7 @@ describe("serializePublicProviderProfile", () => {
         voucher: { displayName: null },
       },
     ],
+    user: { emailVerified: true, phoneVerified: false },
   };
 
   it("returns vouches with display name only", () => {

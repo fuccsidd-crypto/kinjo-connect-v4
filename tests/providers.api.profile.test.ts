@@ -31,6 +31,7 @@ const dbState = {
       id: string;
       voucher: { displayName: string | null };
     }[];
+    user: { emailVerified: boolean; phoneVerified: boolean };
   },
 };
 
@@ -78,19 +79,36 @@ beforeEach(() => {
         voucher: { displayName: "田中美咲" },
       },
     ],
+    user: { emailVerified: true, phoneVerified: false },
   };
 });
 
+// EXACT-key forbidden list. emailVerified / phoneVerified are SAFE derived
+// booleans (Trust Passport) and must NOT be flagged by substring matching.
 const FORBIDDEN_FIELDS = [
   "email",
   "phone",
   "userId",
+  "customerId",
   "user",
   "stripeCustomerId",
   "stripeAccountId",
+  "paymentAccountId",
   "createdAt",
   "updatedAt",
   "source",
+  "note",
+  "voucherUserId",
+  "lat",
+  "lng",
+  "legalName",
+  "address",
+  "exactAddress",
+  "dob",
+  "birthdate",
+  "documentNumber",
+  "verificationNotes",
+  "internalNotes",
 ];
 
 // Walks objects and arrays asserting no key matches the forbidden list.
@@ -155,5 +173,39 @@ describe("GET /api/providers/[id]", () => {
     const body = (await res.json()) as ProviderProfileResponse;
     // Catches nested leaks like vouches[].source / vouches[].voucher.email.
     assertNoForbiddenFieldsDeep(body.provider);
+  });
+
+  it("attaches Trust Passport v0 with correct anti-overclaim invariants", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    const body = (await res.json()) as ProviderProfileResponse;
+    const tp = body.provider.trustPassport;
+    expect(tp.passportVersion).toBe(1);
+    // VERIFIED row is in the fixture, yet:
+    expect(tp.identity.idCheck).toBe("unavailable");
+    expect(tp.kinjoReview.status).toBe("unavailable");
+    expect(tp.skillEvidence.certificates.status).toBe("unavailable");
+    expect(tp.skillEvidence.portfolio.status).toBe("unavailable");
+    // VERIFIED maps ONLY to the narrow profile listing status:
+    expect(tp.profileListing.status).toBe("approved");
+    // Contact derives from the narrow user select:
+    expect(tp.contact.emailVerified).toBe("verified");
+    expect(tp.contact.phoneVerified).toBe("not_provided");
+  });
+
+  it("does not include misleading trust phrases anywhere in the response body", async () => {
+    const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    const text = await res.text();
+    for (const phrase of [
+      "本人確認済み",
+      "Kinjo-reviewed",
+      "Kinjoスタッフ確認済み",
+      "fully verified",
+      "address verified",
+      "ID checked",
+      "certified",
+      "trusted",
+    ]) {
+      expect(text).not.toContain(phrase);
+    }
   });
 });

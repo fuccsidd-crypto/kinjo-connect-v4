@@ -22,6 +22,7 @@ import { getSessionUser } from "@/lib/auth-helpers";
 import { getPublicProviderProfile } from "@/lib/providers/service";
 import { resolveProviderCtaState } from "@/lib/providers/cta";
 import { TrustMeter } from "@/components/marketplace/TrustMeter";
+import { TrustPassport } from "@/components/marketplace/TrustPassport";
 import { LanguageBadges } from "@/components/marketplace/LanguageBadges";
 import { VouchList } from "@/components/marketplace/VouchList";
 import { StartConversationButton } from "@/components/marketplace/StartConversationButton";
@@ -179,6 +180,10 @@ export default async function ProviderProfilePage({
           )}
         </div>
       </section>
+
+      <div style={{ marginTop: 18 }}>
+        <TrustPassport passport={profile.trustPassport} />
+      </div>
 
       <Section title="対応分野">
         {profile.skillsJa.length === 0 ? (

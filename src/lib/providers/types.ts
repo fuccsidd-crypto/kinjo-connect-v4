@@ -71,4 +71,99 @@ export type PublicVouch = {
 
 export type ProviderProfile = ProviderListItem & {
   vouches: PublicVouch[];
+  trustPassport: TrustPassport;
+};
+
+// ─── Trust Passport v0 ───────────────────────────────────────────────────────
+//
+// Layered, evidence-specific trust surface. Each field declares its own
+// provenance so the UI cannot accidentally render self-declared data with the
+// same affordance as platform-verified data.
+//
+// Semantics, hard-baked:
+//   - "verified"      — platform-confirmed evidence (e.g. emailVerified flag).
+//   - "self_declared" — user-supplied profile data; NOT a verification claim.
+//   - "not_provided"  — capability exists, but this provider has not supplied
+//                       it. Phrase neutrally; never punitive.
+//   - "unavailable"   — capability does not exist in v0. Future state.
+//
+// Critical anti-overclaim invariants enforced by the resolver and tests:
+//   - identity.idCheck is ALWAYS "unavailable" in v0 (no ID workflow exists).
+//   - kinjoReview.status is ALWAYS "unavailable" in v0 (no manual review
+//     workflow exists). Provider.verificationStatus does NOT imply manual
+//     Kinjo trust review.
+//   - certificates and portfolio are ALWAYS "unavailable" in v0.
+//   - profileListing.status is the ONLY thing Provider.verificationStatus
+//     maps to publicly, and it is explicitly profile/listing approval —
+//     NOT identity verification, NOT background check, NOT trust review.
+
+export type TrustEvidenceStatus =
+  | "verified"
+  | "self_declared"
+  | "not_provided"
+  | "unavailable";
+
+export type ProfileListingStatus =
+  | "approved"      // Provider.verificationStatus === VERIFIED
+  | "pending"       // Provider.verificationStatus === PENDING
+  | "not_approved"; // UNVERIFIED, REJECTED, SUSPENDED — collapsed; do not
+                    // distinguish publicly (avoids leaking moderation state)
+
+export type KinjoReviewStatus = "unavailable";
+
+export type IdCheckStatus = "unavailable";
+
+export type TrustPassport = {
+  passportVersion: 1;
+
+  // Level 0 — self-declared profile completeness signals.
+  // These are NOT verification. The UI must label them as profile info.
+  basicProfile: {
+    hasDisplayName: boolean;
+    hasBio: boolean;
+    languageCount: number;
+    serviceAreaCount: number;
+    categoryCount: number;
+  };
+
+  // Level 1 — contact verification (booleans derived from User flags).
+  // The actual email/phone values are NEVER included.
+  contact: {
+    emailVerified: TrustEvidenceStatus; // "verified" | "not_provided"
+    phoneVerified: TrustEvidenceStatus; // "verified" | "not_provided"
+  };
+
+  // Level 2 — local presence (service area listing).
+  // We do NOT have address verification. Listed ≠ verified.
+  localPresence: {
+    serviceAreaListed: TrustEvidenceStatus; // "self_declared" | "not_provided"
+  };
+
+  // Level 3 — identity check. No ID workflow exists in v0.
+  identity: {
+    idCheck: IdCheckStatus; // always "unavailable"
+  };
+
+  // Level 4 — skill evidence. Only completedJobsCount is real today.
+  // Certificates and portfolio are explicitly "unavailable" with count 0.
+  skillEvidence: {
+    completedJobsCount: number;
+    certificates: { status: "unavailable"; count: 0 };
+    portfolio: { status: "unavailable"; count: 0 };
+  };
+
+  // Level 5 — Kinjo trust review. No manual review workflow exists in v0.
+  // verificationStatus does NOT map here. This stays "unavailable" until a
+  // real review workflow ships.
+  kinjoReview: {
+    status: KinjoReviewStatus; // always "unavailable"
+  };
+
+  // Separate, narrowly-scoped public surface for Provider.verificationStatus.
+  // This means ONLY "the provider profile/listing has been approved for
+  // public display" — it does NOT imply identity verification, manual trust
+  // review, dispute review, background check, or completed-job audit.
+  profileListing: {
+    status: ProfileListingStatus;
+  };
 };
