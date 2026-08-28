@@ -19,7 +19,7 @@ Because of this, project intent must not live primarily inside conversation memo
 
 The hierarchy of project truth is:
 
-1. **PROJECT_CONSTITUTION.md**
+1. **PROJECT CONSTITUTION.md**
    - enduring product purpose
    - principles
    - epistemic boundaries
@@ -37,20 +37,42 @@ The hierarchy of project truth is:
 5. **CURRENT_TASK.md**
    - exactly one currently authorized unit of work
 
-6. **ROADMAP.md**
+6. **REVIEW_CONTRACT.md**
+   - how review, finding resolution, deferral, and task completion are conducted
+   - procedure only
+
+7. **ROADMAP.md**
    - planned future work, not automatically authorized
 
-7. **CLAUDE.md / AGENTS.md**
+8. **KNOWN_DEBT.md**
+   - inventory of known limitations
+   - record only
+
+9. **CLAUDE.md / AGENTS.md**
    - agent-specific execution and review instructions
 
-8. Source code, tests, migrations, and Git history
-   - evidence of what actually exists
+10. Source code, tests, migrations, and Git history
+    - evidence of what actually exists
+
+Two entries have deliberately narrow power:
+
+- **REVIEW_CONTRACT.md defines procedure, not permission.** It governs how a
+  review is conducted, how findings are resolved, and when a task may close. It
+  cannot override this Constitution, ARCHITECTURAL_INVARIANTS.md, DECISIONS.md,
+  or CURRENT_TASK.md. Satisfying the review contract never authorizes work that
+  CURRENT_TASK.md does not authorize, and never permits an outcome that an
+  invariant or accepted decision forbids.
+
+- **KNOWN_DEBT.md is an inventory and never authorizes implementation.** Listing
+  an item there records that it is known. It does not schedule it, approve it,
+  or make it a task. Only CURRENT_TASK.md authorizes work.
 
 When documents conflict:
 
 - repository evidence determines what currently exists;
 - the Constitution determines what the project is trying to become;
 - explicit later Decisions may refine implementation strategy;
+- procedure documents yield to the documents above them;
 - no agent may silently rewrite a constitutional principle simply because a different implementation would be easier.
 
 ---
