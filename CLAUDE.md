@@ -13,7 +13,10 @@ The purpose is to help customers and local service providers communicate across 
 - PostgreSQL
 - Prisma
 - Better Auth
-- Upstash Redis for rate limiting and translation-cost guardrails
+- Rate limiting and translation-cost guardrails are currently **in-memory**
+  (`src/lib/ratelimit.ts`). Upstash Redis is the intended production backend
+  but is **not yet wired** — the in-memory limiter is a single-process
+  swap-point, not a multi-process solution.
 - Anthropic SDK server-side only
 - Stripe Connect planned later, not now
 
@@ -31,6 +34,37 @@ The purpose is to help customers and local service providers communicate across 
 - Update `.env.example` when adding env vars.
 - Do not commit secrets.
 - Do not modify database schema unless necessary.
+
+## Trust & Safety Invariants (post-3A / pre-3B stabilization)
+
+The pre-3B stabilization pass hardened trust scoring and the public provider
+surfaces. Preserve these invariants:
+
+- **Trust score is version 2.** The formula uses only provenance-backed
+  signals: verification (0 or 30) + vouches (0..30) + average rating (0..15),
+  clamped to `[0, 100]`; the v2 ceiling is 75. `TRUST_SCORE_VERSION = 2`.
+- **`completedJobsCount` is no longer a trust or ranking signal.** It has no
+  completed-`Booking` provenance, so it is excluded from the score, the public
+  API output, the trust-sort ranking hint (which now uses vouch count), and the
+  Trust Passport. The column still exists in the schema but must not be
+  presented publicly as earned evidence until real booking provenance exists.
+- **Raw `Provider.verificationStatus` is never exposed publicly.** It is read
+  internally only (to compute the score and the listing status). Public output
+  carries the narrow `profileListing.status` instead.
+- **`profileListing.status` is the only public listing state**:
+  `approved` (VERIFIED) / `pending` (PENDING) / `not_approved`
+  (UNVERIFIED, REJECTED, SUSPENDED collapsed so moderation state cannot be
+  inferred). It means "approved for public display" — NOT identity
+  verification, background check, or manual trust review.
+- **`PUBLIC_PROVIDER_WHERE` = VERIFIED provider + ACTIVE backing user.** It is
+  the single source of truth for "may this provider be shown/contacted?" and
+  must be composed into every public read/contact path (list, profile, hero
+  count, conversation-start lookup). Do not inline `verificationStatus:
+  "VERIFIED"` anywhere else.
+- **Conversation creation has a block guard.** If either party has blocked the
+  other, or a prior conversation is `BLOCKED`, creation returns a generic 403
+  and writes a `conversation.blocked` audit row. The 403 must not reveal who
+  blocked whom or that a block (vs. some other condition) is the cause.
 
 ## Translation Architecture
 

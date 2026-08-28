@@ -13,7 +13,9 @@ The purpose is to help customers and local service providers communicate across 
 - PostgreSQL
 - Prisma
 - Better Auth
-- Upstash Redis for rate limiting and translation-cost guardrails
+- Rate limiting and translation-cost guardrails are currently **in-memory**
+  (`src/lib/ratelimit.ts`). Upstash Redis is the intended production backend
+  but is **not yet wired**; the in-memory limiter is single-process only.
 - Anthropic SDK server-side only
 - Stripe Connect planned later, not now
 
@@ -31,6 +33,28 @@ The purpose is to help customers and local service providers communicate across 
 - Update `.env.example` when adding env vars.
 - Do not commit secrets.
 - Do not modify database schema unless necessary.
+
+## Trust & Safety Invariants (post-3A / pre-3B stabilization)
+
+The pre-3B stabilization pass is complete. When reviewing, enforce these:
+
+- Trust score is **version 2**: verification + vouches + average rating only,
+  clamped `[0, 100]` (v2 ceiling 75). `TRUST_SCORE_VERSION = 2`.
+- **`completedJobsCount` is not a trust or public ranking signal.** It has no
+  completed-`Booking` provenance and is excluded from the score, public output,
+  the trust-sort ranking hint (now vouch count), and the Trust Passport. The
+  schema column remains but must not surface publicly as earned evidence.
+- **Raw `verificationStatus` is never exposed publicly.** Public output carries
+  the narrow `profileListing.status` (`approved` / `pending` / `not_approved`,
+  the latter collapsing UNVERIFIED/REJECTED/SUSPENDED so moderation state cannot
+  be inferred). It denotes listing approval only — not identity/background/trust
+  review.
+- **`PUBLIC_PROVIDER_WHERE` = VERIFIED provider + ACTIVE backing user** is the
+  single gate for public visibility/contact and must be applied to every public
+  read/contact path (list, profile, hero count, conversation-start lookup).
+- **Conversation creation has a block guard**: a block in either direction or a
+  prior `BLOCKED` conversation yields a generic 403 (never revealing who blocked
+  whom) plus a `conversation.blocked` audit row.
 
 ## Translation Architecture
 

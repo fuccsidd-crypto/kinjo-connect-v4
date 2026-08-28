@@ -1,4 +1,4 @@
-# Kinjo Connect — V4 (Phase 2B)
+# Kinjo Connect — V4 (post-3A / pre-3B stabilization complete)
 
 近所コネクト — a Japanese neighborhood-services marketplace built around a multilingual trust layer. V4 replaces the V3 prototype's frontend-only AI calls with a real auth shell, a typed Prisma schema, and a hardened server-side translation route.
 
@@ -10,7 +10,19 @@
 
 **Phase 2A** added durable conversation creation from the provider profile. Signed-in users can now start a conversation directly from a provider profile page; the app finds or creates an ACTIVE conversation via `POST /api/conversations`. Archived/blocked conversations do not count as reuse. Self-conversations are blocked. The translation/auth/redaction/ratelimit/cost-cap spine from Phase 0 is untouched.
 
-**Phase 2B** (current) turns translated messages into auditable, register-aware artifacts. `MessageTranslation` now carries a `mode` (`NATURAL` / `POLITE` / `EASY_JA`) and the cache key is `(messageId, target, mode)` so a polite translation and a casual one for the same source can both exist as distinct receipts. `/api/translate` accepts an optional `mode` (default `NATURAL`); `EASY_JA` is restricted to Japanese targets. The redaction / rate-limit / cost-cap spine is preserved exactly. The translate dropdown in the chat UI now exposes a three-mode pill row.
+**Phase 2B** turns translated messages into auditable, register-aware artifacts. `MessageTranslation` now carries a `mode` (`NATURAL` / `POLITE` / `EASY_JA`) and the cache key is `(messageId, target, mode)` so a polite translation and a casual one for the same source can both exist as distinct receipts. `/api/translate` accepts an optional `mode` (default `NATURAL`); `EASY_JA` is restricted to Japanese targets. The redaction / rate-limit / cost-cap spine is preserved exactly. The translate dropdown in the chat UI now exposes a three-mode pill row.
+
+**Phase 3A** added the Trust Passport v0 — a layered, provenance-declaring trust surface on provider profiles — plus translation-popover polish.
+
+**Pre-3B stabilization (current, complete).** A trust/safety hardening pass that landed before Phase 3B begins. It tightens what trust means publicly and who is publicly visible:
+
+- **Trust score v1 → v2.** `completedJobsCount` is removed as a scoring input — it is unproven demo data with no completed-`Booking` provenance. The v2 formula uses only verification + vouches + average rating; the ceiling is now 75. `TRUST_SCORE_VERSION = 2`.
+- **`completedJobsCount` is no longer a trust or public ranking signal.** It is excluded from the public API output, the trust-sort ranking hint (now vouch-count desc), and the Trust Passport. The schema column still exists but is not surfaced publicly as earned evidence.
+- **Raw `Provider.verificationStatus` is not exposed publicly.** It is read internally only; public output carries the narrow `profileListing.status` — `approved` (VERIFIED) / `pending` (PENDING) / `not_approved` (UNVERIFIED, REJECTED, SUSPENDED collapsed so moderation state cannot be inferred). It means "approved for public display", not identity/background/trust review.
+- **`PUBLIC_PROVIDER_WHERE` = VERIFIED provider + ACTIVE backing user.** This single predicate now gates every public read/contact path — list, profile, homepage hero count, and the conversation-start provider lookup (`findFirst`, so non-public providers resolve to a safe 404).
+- **Block guard on conversation creation.** If either party has blocked the other, or a prior conversation is `BLOCKED`, `POST /api/conversations` returns a generic 403 and writes a `conversation.blocked` audit row. The response never reveals who blocked whom.
+
+No schema or migration changes. Tests updated accordingly — the suite is green at **200 tests / 15 files** (`pnpm test`), `pnpm typecheck` clean. Rate limiting and the cost guardrail remain **in-memory** (`src/lib/ratelimit.ts`); Upstash Redis stays future work.
 
 ## Stack
 
@@ -252,7 +264,7 @@ The homepage is the public marketplace. Same pipeline (`lib/providers/service.ts
 | `GET /messages` (page) | **auth** | Conversation list (was `/` in Phase 0). |
 | `GET /conversations/[id]` (page) | **auth** | Chat (unchanged from Phase 0). |
 
-**Trust score (v1).** Bounded `[0, 100]`, integer, deterministic. Heuristic blend of verified status, vouches, completed jobs, and average rating. Versioned (`trust.scoreVersion: 1`) so future formula changes are unambiguous. **Heuristic guidance, not identity verification or legal certification** — the UI says so too. In Phase 1A, trust sorting scans up to `TRUST_SORT_SCAN_LIMIT` (500) candidates DB-side and scores them in memory; providers outside that window may be ranked lower than they deserve. When provider volume grows this should move to a denormalized `trustScore` column sorted in SQL.
+**Trust score (v2).** Bounded `[0, 100]`, integer, deterministic. Heuristic blend of verified status (0 or 30), vouches (0..30), and average rating (0..15) — the v2 ceiling is 75. Versioned (`trust.scoreVersion: 2`) so formula changes are unambiguous. `completedJobsCount` was **removed** as a scoring input in the pre-3B stabilization pass (no completed-`Booking` provenance) and no longer influences the score or ranking. **Heuristic guidance, not identity verification or legal certification** — the UI says so too. In Phase 1A, trust sorting scans up to `TRUST_SORT_SCAN_LIMIT` (500) candidates DB-side and scores them in memory; providers outside that window may be ranked lower than they deserve. When provider volume grows this should move to a denormalized `trustScore` column sorted in SQL.
 
 **Public-field projection.** All marketplace responses flow through `serializePublicProvider` / `serializePublicProviderProfile`. Raw Prisma rows never escape. `email`, `phone`, `userId`, `stripe*Id`, `createdAt`, internal `source`, and audit metadata are never returned. Tests assert this explicitly so future schema additions can't silently leak.
 
@@ -327,7 +339,7 @@ Run these against `pnpm dev` after seeding the database (`pnpm prisma db seed`).
 - [ ] **Contact rows** — メール確認 / 電話番号確認 show 確認済み (verified, green dot) when the underlying user flags are true; 未登録 (muted) otherwise. The raw email/phone value is never visible.
 - [ ] **対応エリア登録** — when at least one ServiceArea exists shows 本人記入 (self-declared, neutral tone), with detail listing count. With no areas, shows 未登録.
 - [ ] **本人確認** — always shows 未対応 with a "現時点では未対応" detail line. Never shows 本人確認済み or ID checked anywhere.
-- [ ] **Kinjo完了案件** — uses the dedicated `earned` (amber) tone with `実績 N件` when count > 0; `実績なし` (muted) when count is 0. Detail line notes "プラットフォーム記録".
+- [ ] ~~**Kinjo完了案件** — uses the dedicated `earned` (amber) tone with `実績 N件`...~~ **REMOVED in pre-3B stabilization.** The completed-jobs passport row and its `earned` tone were deleted: the underlying `completedJobsCount` counter has no completed-`Booking` provenance, so it must not appear as earned/platform-recorded evidence. It returns only when backed by real completed bookings.
 - [ ] **資格・ライセンス / ポートフォリオ** — always 未対応 (muted), with "登録のしくみは現時点では未対応" detail.
 - [ ] **Kinjoによる信頼レビュー** — always 未対応. Never shows "Kinjo-reviewed" or "Kinjoスタッフ確認済み".
 - [ ] **掲載ステータス** — uses its own `approved` (blue) tone with プロフィール承認済み when `Provider.verificationStatus === VERIFIED`. Distinct color/pill from the green `verified` tone used for contact rows, so listing approval cannot be visually misread as identity verification.
