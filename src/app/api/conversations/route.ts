@@ -14,7 +14,7 @@
 import { NextResponse } from "next/server";
 import { ConversationStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { requireUser, AuthError } from "@/lib/auth-helpers";
+import { requireUser, AuthError, blockBetweenWhere } from "@/lib/auth-helpers";
 import { audit } from "@/lib/audit";
 import { PUBLIC_PROVIDER_WHERE } from "@/lib/providers/query";
 
@@ -89,44 +89,20 @@ export async function POST(req: Request) {
     );
   }
 
-  // 4½. Block guard. Contact is refused if either party has blocked the other,
-  // or if a prior conversation between them was BLOCKED. This is a pure read,
-  // kept outside the Serializable retry loop. The 403 is intentionally generic
-  // — it must NOT reveal who blocked whom or that a block (vs. some other
-  // condition) is the cause.
-  const [block, blockedConversation] = await Promise.all([
-    prisma.block.findFirst({
-      where: {
-        OR: [
-          { blockerId: user.id, blockedId: provider.userId },
-          { blockerId: provider.userId, blockedId: user.id },
-        ],
-      },
-      select: { id: true },
-    }),
-    prisma.conversation.findFirst({
-      where: {
-        customerId: user.id,
-        providerId: provider.id,
-        status: ConversationStatus.BLOCKED,
-      },
-      select: { id: true },
-    }),
-  ]);
-  if (block || blockedConversation) {
-    await audit({
-      action: "conversation.blocked",
-      userId: user.id,
-      metadata: { providerId: provider.id },
-    });
-    return NextResponse.json(
-      { error: "forbidden", message: "Contact is unavailable." },
-      { status: 403 },
-    );
-  }
-
   // 5. Find-or-create with Serializable transaction + P2034 retry.
-  type TxResult = { conversationId: string; created: boolean };
+  //
+  // The block / prior-BLOCKED-conversation guard runs INSIDE the transaction,
+  // immediately before the find-or-create, so the availability read and the
+  // create/reuse share one Serializable snapshot and are re-evaluated on every
+  // P2034 retry — instead of reading block state and then racing an unguarded
+  // create afterwards. NOTE: this narrows but does not fully close a race with
+  // a block committed by a *separate* transaction, because there is no
+  // block-creation flow to coordinate with under SSI (see repair notes / report
+  // — closing it fully requires writer-side coordination or a DB constraint).
+  // The refusal is intentionally generic and must NOT reveal who blocked whom.
+  type TxResult =
+    | { kind: "blocked" }
+    | { kind: "ok"; conversationId: string; created: boolean };
   let txResult: TxResult | undefined;
   let lastError: unknown;
 
@@ -134,6 +110,24 @@ export async function POST(req: Request) {
     try {
       txResult = await prisma.$transaction(
         async (tx) => {
+          const [block, blockedConversation] = await Promise.all([
+            tx.block.findFirst({
+              where: blockBetweenWhere(user.id, provider.userId),
+              select: { id: true },
+            }),
+            tx.conversation.findFirst({
+              where: {
+                customerId: user.id,
+                providerId: provider.id,
+                status: ConversationStatus.BLOCKED,
+              },
+              select: { id: true },
+            }),
+          ]);
+          if (block || blockedConversation) {
+            return { kind: "blocked" as const };
+          }
+
           const existing = await tx.conversation.findFirst({
             where: {
               customerId: user.id,
@@ -144,7 +138,7 @@ export async function POST(req: Request) {
             orderBy: { updatedAt: "desc" },
           });
           if (existing) {
-            return { conversationId: existing.id, created: false };
+            return { kind: "ok" as const, conversationId: existing.id, created: false };
           }
           const conv = await tx.conversation.create({
             data: {
@@ -155,7 +149,7 @@ export async function POST(req: Request) {
             },
             select: { id: true },
           });
-          return { conversationId: conv.id, created: true };
+          return { kind: "ok" as const, conversationId: conv.id, created: true };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       );
@@ -198,6 +192,19 @@ export async function POST(req: Request) {
         message: "Failed to create conversation. Please try again.",
       },
       { status: 500 },
+    );
+  }
+
+  // Contact refused inside the transaction — generic 403 + generic audit.
+  if (txResult.kind === "blocked") {
+    await audit({
+      action: "conversation.blocked",
+      userId: user.id,
+      metadata: { providerId: provider.id },
+    });
+    return NextResponse.json(
+      { error: "forbidden", message: "Contact is unavailable." },
+      { status: 403 },
     );
   }
 

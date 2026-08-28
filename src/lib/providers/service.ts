@@ -14,7 +14,7 @@ import {
   buildProviderListWhere,
   PUBLIC_PROVIDER_WHERE,
 } from "./query";
-import { computeTrustScore } from "./trust";
+import { computeTrustScore, PUBLIC_TRUST_VOUCH_SOURCES } from "./trust";
 import {
   serializePublicProvider,
   serializePublicProviderProfile,
@@ -24,6 +24,15 @@ import type {
   ProviderListItem,
   ProviderProfile,
 } from "./types";
+
+// Only provenance-eligible vouches feed public trust signals (score, count,
+// ranking, and displayed vouches). Synthetic/bulk sources (LEGACY_SEED,
+// ADMIN_IMPORT) are excluded — see PUBLIC_TRUST_VOUCH_SOURCES. Composed into
+// both the filtered `_count.vouchesReceived` and the displayed-vouch select so
+// no synthetic vouch can inflate the score or appear on a profile.
+const PUBLIC_VOUCH_WHERE = {
+  source: { in: PUBLIC_TRUST_VOUCH_SOURCES },
+} satisfies Prisma.VouchWhereInput;
 
 // Hard cap on the trust-sort candidate scan. Trust scores must be computed
 // in memory (the formula is derived, not stored), so we bound the DB read.
@@ -51,7 +60,14 @@ const PUBLIC_PROVIDER_SELECT = {
   languages: { select: { language: true } },
   serviceAreas: { select: { prefecture: true, city: true } },
   reviewsReceived: { select: { rating: true } },
-  _count: { select: { vouchesReceived: true, reviewsReceived: true } },
+  // vouchesReceived count is filtered to provenance-eligible sources so
+  // synthetic/bulk vouches never contribute to the public trust score/count.
+  _count: {
+    select: {
+      vouchesReceived: { where: PUBLIC_VOUCH_WHERE },
+      reviewsReceived: true,
+    },
+  },
 } as const;
 
 // `satisfies Prisma.ProviderSelect` validates this object against the
@@ -61,9 +77,11 @@ const PUBLIC_PROVIDER_SELECT = {
 const PUBLIC_PROFILE_SELECT = {
   ...PUBLIC_PROVIDER_SELECT,
   vouchesReceived: {
-    // `source` and `note` are intentionally NOT selected — internal
-    // provenance and free-text notes are not part of the public contract.
-    // See PublicVouch in lib/providers/types.ts.
+    // Only provenance-eligible vouches are displayed publicly — synthetic/bulk
+    // sources must not appear as social proof. `source` and `note` are also
+    // intentionally NOT selected: internal provenance and free-text notes are
+    // not part of the public contract. See PublicVouch in lib/providers/types.ts.
+    where: PUBLIC_VOUCH_WHERE,
     select: {
       id: true,
       voucher: { select: { displayName: true } },
@@ -87,7 +105,8 @@ const TRUST_SCORE_SELECT = {
   id: true,
   verificationStatus: true,
   reviewsReceived: { select: { rating: true } },
-  _count: { select: { vouchesReceived: true } },
+  // Filtered so the trust-sort scoring pass counts only eligible vouches.
+  _count: { select: { vouchesReceived: { where: PUBLIC_VOUCH_WHERE } } },
 } as const;
 
 export async function listPublicProviders(
@@ -149,8 +168,14 @@ export async function listPublicProviders(
     const pageIds = ranked.slice(0, filters.limit).map((r) => r.id);
     if (pageIds.length === 0) return [];
 
+    // Pass 2 MUST re-apply PUBLIC_PROVIDER_WHERE, not just `id in pageIds`.
+    // Between pass 1 and pass 2 a provider can become ineligible (listing
+    // un-approved, or backing user SUSPENDED/DEACTIVATED). Without the predicate
+    // here, such a provider — selected by pass 1 — would still be serialized
+    // into the public payload. Re-gating closes that read window; the id filter
+    // still restricts the result to the ranked page.
     const rows = await prisma.provider.findMany({
-      where: { id: { in: pageIds } },
+      where: { AND: [PUBLIC_PROVIDER_WHERE, { id: { in: pageIds } }] },
       select: PUBLIC_PROVIDER_SELECT,
     });
 

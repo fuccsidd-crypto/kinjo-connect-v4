@@ -7,7 +7,11 @@
 // score, and that the version reflects the formula change.
 
 import { describe, it, expect } from "vitest";
-import { computeTrustScore, TRUST_SCORE_VERSION } from "../src/lib/providers/trust";
+import {
+  computeTrustScore,
+  TRUST_SCORE_VERSION,
+  PUBLIC_TRUST_VOUCH_SOURCES,
+} from "../src/lib/providers/trust";
 
 describe("computeTrustScore", () => {
   it("is exposed as version 2", () => {
@@ -109,5 +113,19 @@ describe("computeTrustScore", () => {
       completedJobsCount: 99_999,
     } as unknown as Parameters<typeof computeTrustScore>[0]);
     expect(withDrift).toBe(without);
+  });
+});
+
+describe("PUBLIC_TRUST_VOUCH_SOURCES", () => {
+  it("is an explicit allowlist of provenance-eligible vouch sources", () => {
+    // Organically created, per-vouch provenance → eligible.
+    expect(PUBLIC_TRUST_VOUCH_SOURCES).toContain("BOOKING");
+    expect(PUBLIC_TRUST_VOUCH_SOURCES).toContain("NEIGHBOR");
+  });
+
+  it("excludes synthetic/bulk sources so they cannot inflate public trust", () => {
+    // Synthetic demo data and bulk admin-asserted imports → excluded.
+    expect(PUBLIC_TRUST_VOUCH_SOURCES).not.toContain("LEGACY_SEED");
+    expect(PUBLIC_TRUST_VOUCH_SOURCES).not.toContain("ADMIN_IMPORT");
   });
 });

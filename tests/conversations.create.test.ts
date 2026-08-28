@@ -57,7 +57,7 @@ type TxState = {
 
 const dbState = {
   provider: null as null | { id: string; userId: string },
-  // Block guard state (checked before the find-or-create transaction).
+  // Block guard state (checked INSIDE the find-or-create transaction).
   block: null as null | { id: string },
   blockWhereArgs: [] as Array<Record<string, unknown>>,
   blockedConversation: null as null | { id: string },
@@ -73,14 +73,29 @@ const dbState = {
   audits: [] as Array<{ action: string; userId?: string | null; metadata?: Record<string, unknown> }>,
 };
 
+// The block / BLOCKED-conversation guard now runs INSIDE the transaction, so
+// the tx client must expose block.findFirst and route the BLOCKED-conversation
+// lookup here (not to a top-level prisma method).
 function makeTxMock(txState: TxState) {
   return {
+    block: {
+      findFirst: async (args: { where: Record<string, unknown> }) => {
+        dbState.blockWhereArgs.push(args.where);
+        return dbState.block;
+      },
+    },
     conversation: {
       findFirst: async (args: {
         where: Record<string, unknown>;
         select?: unknown;
         orderBy?: unknown;
       }) => {
+        // BLOCKED-conversation guard lookup.
+        if (args.where["status"] === "BLOCKED") {
+          dbState.blockedConvWhereArgs.push(args.where);
+          return dbState.blockedConversation;
+        }
+        // ACTIVE find-or-create lookup.
         txState.findFirstArgs.push({ ...args.where });
         if (args.where["status"] === "ACTIVE" && txState.existingActiveConversation) {
           return txState.existingActiveConversation;
@@ -112,20 +127,8 @@ vi.mock("../src/lib/db", () => ({
         return null;
       },
     },
-    block: {
-      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
-        dbState.blockWhereArgs.push(where);
-        return dbState.block;
-      },
-    },
-    conversation: {
-      // Top-level BLOCKED-conversation lookup (the find-or-create reuse query
-      // lives inside the transaction mock below, not here).
-      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
-        dbState.blockedConvWhereArgs.push(where);
-        return dbState.blockedConversation;
-      },
-    },
+    // Block + BLOCKED-conversation + ACTIVE lookups all run inside the
+    // transaction now — see makeTxMock. No top-level block/conversation methods.
     $transaction: async (
       callback: (tx: ReturnType<typeof makeTxMock>) => Promise<unknown>,
       options?: unknown,
@@ -314,7 +317,9 @@ describe("POST /api/conversations", () => {
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe("forbidden");
     expect(dbState.tx.createdConversations.length).toBe(0);
-    expect(dbState.txCallCount).toBe(0); // never entered the transaction
+    // The guard runs inside the serializable transaction: the tx IS entered,
+    // detects the block, and returns without creating anything.
+    expect(dbState.txCallCount).toBe(1);
   });
 
   it("a Block row (customer→provider) returns 403 and creates no conversation", async () => {
@@ -323,7 +328,19 @@ describe("POST /api/conversations", () => {
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe("forbidden");
     expect(dbState.tx.createdConversations.length).toBe(0);
-    expect(dbState.txCallCount).toBe(0);
+    expect(dbState.txCallCount).toBe(1);
+  });
+
+  it("evaluates the block guard INSIDE the serializable transaction (not before it)", async () => {
+    // Regression pin for the check-then-create race: the availability read must
+    // share the transaction's snapshot with the find-or-create, so it is never
+    // performed as a separate pre-transaction read.
+    dbState.block = { id: "blk-1" };
+    await POST(makeReq({ providerId: "prov-1" }));
+    // Block lookup happened, and it happened within the (single) tx invocation.
+    expect(dbState.blockWhereArgs.length).toBeGreaterThan(0);
+    expect(dbState.txCallCount).toBe(1);
+    expect(dbState.tx.createdConversations.length).toBe(0);
   });
 
   it("checks blocks in BOTH directions (customer↔provider users)", async () => {

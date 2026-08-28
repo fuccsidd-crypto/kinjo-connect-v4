@@ -213,6 +213,16 @@ describe("GET /api/providers", () => {
     return block?.AND ?? [];
   }
 
+  // True when a clause array contains the canonical public-eligibility
+  // predicate (VERIFIED listing AND an ACTIVE backing user).
+  function hasPublicPredicate(clauses: Array<Record<string, unknown>>): boolean {
+    return clauses.some(
+      (c) =>
+        c.verificationStatus === "VERIFIED" &&
+        JSON.stringify(c.user) === JSON.stringify({ is: { status: "ACTIVE" } }),
+    );
+  }
+
   it("public eligibility predicate is ANDed into the list where", async () => {
     await GET(makeReq());
     const where = dbState.findManyCalls[0]?.where as { AND: Array<Record<string, unknown>> };
@@ -276,8 +286,37 @@ describe("GET /api/providers", () => {
     expect(pass1OrderBy.at(-1)).toEqual({ id: "asc" });
     // Pass 2: full payload for page IDs only; DB does not pre-limit.
     expect(pass2?.take).toBeUndefined();
-    const pass2where = pass2?.where as { id?: { in: string[] } };
-    expect(Array.isArray(pass2where?.id?.in)).toBe(true);
+    // The id filter is now ANDed alongside the eligibility predicate.
+    const pass2where = pass2?.where as { AND: Array<Record<string, unknown>> };
+    expect(Array.isArray(pass2where.AND)).toBe(true);
+    const idClause = pass2where.AND.find(
+      (c) => (c as { id?: { in?: unknown } }).id?.in !== undefined,
+    ) as { id: { in: string[] } } | undefined;
+    expect(Array.isArray(idClause?.id.in)).toBe(true);
+  });
+
+  it("both trust-sort queries carry the public eligibility predicate (VERIFIED + ACTIVE user)", async () => {
+    await GET(makeReq("sort=trust"));
+    const [pass1, pass2] = dbState.findManyCalls;
+    // Pass 1 (scoring window) is gated.
+    const p1 = pass1?.where as { AND: Array<Record<string, unknown>> };
+    expect(hasPublicPredicate(p1.AND)).toBe(true);
+    // Pass 2 (payload) MUST also be gated, so a provider that became ineligible
+    // between the two passes cannot be serialized into the public list.
+    const p2 = pass2?.where as { AND: Array<Record<string, unknown>> };
+    expect(hasPublicPredicate(p2.AND)).toBe(true);
+  });
+
+  it("public vouch count is filtered to provenance-eligible sources (excludes LEGACY_SEED/ADMIN_IMPORT)", async () => {
+    await GET(makeReq("sort=rate_asc"));
+    const select = dbState.findManyCalls[0]?.select as {
+      _count: { select: { vouchesReceived: { where: { source: { in: string[] } } } } };
+    };
+    const sources = select._count.select.vouchesReceived.where.source.in;
+    expect(sources).toContain("BOOKING");
+    expect(sources).toContain("NEIGHBOR");
+    expect(sources).not.toContain("LEGACY_SEED");
+    expect(sources).not.toContain("ADMIN_IMPORT");
   });
 
   it("non-trust sort passes take=limit to Prisma", async () => {

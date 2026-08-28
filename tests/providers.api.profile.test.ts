@@ -175,6 +175,25 @@ describe("GET /api/providers/[id]", () => {
     expect(dbState.findFirstCalls.length).toBe(0);
   });
 
+  it("displayed vouches and vouch count are filtered to provenance-eligible sources", async () => {
+    await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    // The mock records the whole args object, so `select` is present at runtime.
+    const call = dbState.findFirstCalls[0] as unknown as {
+      select: {
+        vouchesReceived: { where: { source: { in: string[] } } };
+        _count: { select: { vouchesReceived: { where: { source: { in: string[] } } } } };
+      };
+    };
+    const displaySources = call.select.vouchesReceived.where.source.in;
+    const countSources = call.select._count.select.vouchesReceived.where.source.in;
+    for (const sources of [displaySources, countSources]) {
+      expect(sources).toContain("BOOKING");
+      expect(sources).toContain("NEIGHBOR");
+      expect(sources).not.toContain("LEGACY_SEED");
+      expect(sources).not.toContain("ADMIN_IMPORT");
+    }
+  });
+
   it("vouches expose exactly { id, voucherDisplayName } — no note, no source, no userId, no timestamps", async () => {
     const res = await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
     const body = (await res.json()) as ProviderProfileResponse;

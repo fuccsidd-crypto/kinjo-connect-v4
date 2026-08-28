@@ -3,7 +3,12 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { requireUser, requireConversationMember, AuthError } from "@/lib/auth-helpers";
+import {
+  requireUser,
+  requireWritableConversation,
+  ContactBlockedError,
+  AuthError,
+} from "@/lib/auth-helpers";
 import { audit } from "@/lib/audit";
 
 export async function POST(req: Request) {
@@ -41,8 +46,20 @@ export async function POST(req: Request) {
   }
 
   try {
-    await requireConversationMember(user.id, conversationId);
+    // Contact-write gate: membership AND not blocked (BLOCKED conversation or a
+    // Block row in either direction). Reads are handled separately.
+    await requireWritableConversation(user.id, conversationId);
   } catch (e) {
+    if (e instanceof ContactBlockedError) {
+      // Audit the refusal, but return the same generic 403 — no disclosure of
+      // block direction or that a block (vs. other unavailability) is the cause.
+      await audit({
+        action: "conversation.blocked",
+        userId: user.id,
+        metadata: { conversationId },
+      });
+      return NextResponse.json({ error: "forbidden", message: e.message }, { status: e.status });
+    }
     if (e instanceof AuthError) {
       return NextResponse.json({ error: "forbidden", message: e.message }, { status: e.status });
     }
