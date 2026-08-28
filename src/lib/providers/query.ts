@@ -70,12 +70,23 @@ export function buildProviderListOrderBy(
     case "trust":
     default:
       // Trust requires post-aggregation by computed score; the service layer
-      // re-sorts in memory. The DB orderBy here only shapes the deterministic
-      // scan window. We hint with vouch count (a provenance-backed signal that
-      // contributes to the score) so the window roughly aligns with the final
-      // order. completedJobsCount is deliberately NOT used — it is unproven
-      // demo data and must not influence ranking until backed by completed
-      // Booking provenance.
-      return [{ vouchesReceived: { _count: "desc" } }, { id: "asc" }];
+      // re-sorts in memory. The DB orderBy here only shapes the bounded
+      // candidate-admission window (TRUST_SORT_SCAN_LIMIT).
+      //
+      // It MUST NOT order by the raw `vouchesReceived` relation count: that
+      // count includes excluded provenance (LEGACY_SEED / ADMIN_IMPORT), and
+      // Prisma's orderBy cannot apply a source filter to a relation `_count`
+      // (filtered aggregates aren't available in orderBy). Ordering by the raw
+      // count would let excluded sources decide which providers enter the
+      // scoring window. So admission uses only provenance-clean scalar fields:
+      // `createdAt` desc (recency) with an `id` tiebreaker for full
+      // determinism. `completedJobsCount` is likewise not used.
+      //
+      // Approximation: when eligible candidates exceed the scan limit, the
+      // window is admitted by recency, not by score — a provider outside the
+      // newest-N may be under-ranked. This is the same bounded-scan trade-off
+      // documented in service.ts; it is provenance-clean and deterministic, and
+      // is superseded when a denormalized trustScore column enables SQL sorting.
+      return [{ createdAt: "desc" }, { id: "asc" }];
   }
 }

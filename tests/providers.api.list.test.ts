@@ -307,6 +307,17 @@ describe("GET /api/providers", () => {
     expect(hasPublicPredicate(p2.AND)).toBe(true);
   });
 
+  it("the trust-sort admission query (pass 1) is not ordered by any raw vouch relation count", async () => {
+    await GET(makeReq("sort=trust"));
+    const pass1 = dbState.findManyCalls[0];
+    const serialized = JSON.stringify(pass1?.orderBy);
+    // Admission ordering must be provenance-clean so excluded-source vouches
+    // cannot influence which providers enter the bounded scoring window.
+    expect(serialized).not.toContain("vouchesReceived");
+    expect(serialized).not.toContain("_count");
+    expect(pass1?.orderBy).toEqual([{ createdAt: "desc" }, { id: "asc" }]);
+  });
+
   it("public vouch count is filtered to provenance-eligible sources (excludes LEGACY_SEED/ADMIN_IMPORT)", async () => {
     await GET(makeReq("sort=rate_asc"));
     const select = dbState.findManyCalls[0]?.select as {

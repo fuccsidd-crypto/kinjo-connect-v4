@@ -16,6 +16,7 @@ import { getSessionUser } from "@/lib/auth-helpers";
 import { parseProviderFilters } from "@/lib/providers/filters";
 import { listPublicProviders } from "@/lib/providers/service";
 import { PUBLIC_PROVIDER_WHERE } from "@/lib/providers/query";
+import { PUBLIC_TRUST_VOUCH_SOURCES } from "@/lib/providers/trust";
 import type { ProviderListItem } from "@/lib/providers/types";
 import { ProviderCard } from "@/components/marketplace/ProviderCard";
 import { CategoryPills } from "@/components/marketplace/CategoryPills";
@@ -65,7 +66,19 @@ export default async function HomePage({
     // Public hero count must exclude hidden providers (unapproved listing or
     // inactive backing user), matching the gated list/profile surfaces.
     prisma.provider.count({ where: PUBLIC_PROVIDER_WHERE }).catch(() => 0),
-    prisma.vouch.count().catch(() => 0),
+    // The "ご近所推薦" (neighborhood recommendation) total must count only
+    // provenance-eligible vouches (PUBLIC_TRUST_VOUCH_SOURCES — excludes
+    // synthetic LEGACY_SEED and bulk ADMIN_IMPORT) that belong to a currently
+    // public provider (PUBLIC_PROVIDER_WHERE). Reuses the canonical constants
+    // so this surface cannot drift from the score/count/display paths.
+    prisma.vouch
+      .count({
+        where: {
+          source: { in: PUBLIC_TRUST_VOUCH_SOURCES },
+          provider: { is: PUBLIC_PROVIDER_WHERE },
+        },
+      })
+      .catch(() => 0),
   ]);
 
   // Build a clean searchParams snapshot to pass to filter components so

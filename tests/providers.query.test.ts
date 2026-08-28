@@ -96,12 +96,18 @@ describe("buildProviderListOrderBy", () => {
     expect(o[0]).toEqual({ createdAt: "desc" });
   });
 
-  it("trust → vouch-count desc as the scan-window hint (NOT completedJobsCount)", () => {
+  it("trust → provenance-clean admission order (createdAt desc + id; no raw vouch count)", () => {
     const o = buildProviderListOrderBy("trust");
-    // completedJobsCount is unproven and must not shape ranking; the hint is a
-    // provenance-backed signal (vouch count) instead.
-    expect(o[0]).toEqual({ vouchesReceived: { _count: "desc" } });
+    // The candidate-admission window MUST NOT be ordered by the raw
+    // vouchesReceived relation count — that count includes excluded provenance
+    // (LEGACY_SEED / ADMIN_IMPORT), and Prisma cannot source-filter a relation
+    // _count in orderBy, so excluded sources could otherwise decide admission.
+    // Admission uses only provenance-clean scalar fields, deterministically.
+    expect(o[0]).toEqual({ createdAt: "desc" });
+    expect(o.at(-1)).toEqual({ id: "asc" });
     const serialized = JSON.stringify(o);
+    expect(serialized).not.toContain("vouchesReceived");
+    expect(serialized).not.toContain("_count");
     expect(serialized).not.toContain("completedJobsCount");
   });
 
