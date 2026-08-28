@@ -16,6 +16,7 @@ import { ConversationStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { requireUser, AuthError } from "@/lib/auth-helpers";
 import { audit } from "@/lib/audit";
+import { PUBLIC_PROVIDER_WHERE } from "@/lib/providers/query";
 
 const MAX_TX_ATTEMPTS = 3;
 
@@ -61,9 +62,13 @@ export async function POST(req: Request) {
     );
   }
 
-  // 3. Fetch provider — only id and userId needed
-  const provider = await prisma.provider.findUnique({
-    where: { id: providerId },
+  // 3. Fetch provider — only id and userId needed. Gated by the public
+  // eligibility predicate (findFirst, not findUnique) so a non-public provider
+  // (UNVERIFIED/PENDING/REJECTED/SUSPENDED, or inactive backing user) cannot be
+  // contacted via a direct POST. It resolves to null → safe 404, indistinct
+  // from a genuinely missing provider.
+  const provider = await prisma.provider.findFirst({
+    where: { id: providerId, ...PUBLIC_PROVIDER_WHERE },
     select: { id: true, userId: true },
   });
   if (!provider) {
@@ -80,6 +85,42 @@ export async function POST(req: Request) {
         error: "forbidden",
         message: "Cannot start a conversation with your own provider profile",
       },
+      { status: 403 },
+    );
+  }
+
+  // 4½. Block guard. Contact is refused if either party has blocked the other,
+  // or if a prior conversation between them was BLOCKED. This is a pure read,
+  // kept outside the Serializable retry loop. The 403 is intentionally generic
+  // — it must NOT reveal who blocked whom or that a block (vs. some other
+  // condition) is the cause.
+  const [block, blockedConversation] = await Promise.all([
+    prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: user.id, blockedId: provider.userId },
+          { blockerId: provider.userId, blockedId: user.id },
+        ],
+      },
+      select: { id: true },
+    }),
+    prisma.conversation.findFirst({
+      where: {
+        customerId: user.id,
+        providerId: provider.id,
+        status: ConversationStatus.BLOCKED,
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (block || blockedConversation) {
+    await audit({
+      action: "conversation.blocked",
+      userId: user.id,
+      metadata: { providerId: provider.id },
+    });
+    return NextResponse.json(
+      { error: "forbidden", message: "Contact is unavailable." },
       { status: 403 },
     );
   }

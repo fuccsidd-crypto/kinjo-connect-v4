@@ -9,7 +9,11 @@
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { buildProviderListOrderBy, buildProviderListWhere } from "./query";
+import {
+  buildProviderListOrderBy,
+  buildProviderListWhere,
+  PUBLIC_PROVIDER_WHERE,
+} from "./query";
 import { computeTrustScore } from "./trust";
 import {
   serializePublicProvider,
@@ -35,9 +39,11 @@ const PUBLIC_PROVIDER_SELECT = {
   originCountry: true,
   bio: true,
   hourlyRate: true,
+  // verificationStatus is selected for INTERNAL use only (trust score +
+  // profileListing.status). It is never copied onto public output — see
+  // serializers.ts.
   verificationStatus: true,
   responseTimeAvgMin: true,
-  completedJobsCount: true,
   videoIntroUrl: true,
   skills: {
     select: { skillLabelJa: true, category: { select: { slug: true } } },
@@ -80,7 +86,6 @@ const PUBLIC_PROFILE_SELECT = {
 const TRUST_SCORE_SELECT = {
   id: true,
   verificationStatus: true,
-  completedJobsCount: true,
   reviewsReceived: { select: { rating: true } },
   _count: { select: { vouchesReceived: true } },
 } as const;
@@ -88,7 +93,11 @@ const TRUST_SCORE_SELECT = {
 export async function listPublicProviders(
   filters: ProviderFilters,
 ): Promise<ProviderListItem[]> {
-  const where = buildProviderListWhere(filters);
+  // Every public list query is gated by PUBLIC_PROVIDER_WHERE so only
+  // approved, active providers are visible. Filters are ANDed on top.
+  const where: Prisma.ProviderWhereInput = {
+    AND: [PUBLIC_PROVIDER_WHERE, buildProviderListWhere(filters)],
+  };
   const orderBy = buildProviderListOrderBy(filters.sort);
 
   if (filters.sort === "trust") {
@@ -98,7 +107,7 @@ export async function listPublicProviders(
     // fields needed to compute trust scores. Score and rank in memory, then
     // slice to the requested page size to get the final set of IDs.
     //
-    // `orderBy` here is the trust hint (completedJobsCount desc, id asc) from
+    // `orderBy` here is the trust scan hint (vouch-count desc, id asc) from
     // buildProviderListOrderBy("trust"). This keeps the scan window
     // deterministic: with take + no orderBy the DB can return an arbitrary
     // 500, so two identical requests could return different result sets.
@@ -125,7 +134,6 @@ export async function listPublicProviders(
           score: computeTrustScore({
             verificationStatus: r.verificationStatus,
             vouchCount: r._count.vouchesReceived,
-            completedJobsCount: r.completedJobsCount,
             avgRating,
           }),
           vouchCount: r._count.vouchesReceived,
@@ -170,8 +178,11 @@ export async function getPublicProviderProfile(
   if (typeof id !== "string" || id.length === 0 || id.length > 64) {
     return null;
   }
-  const row = await prisma.provider.findUnique({
-    where: { id },
+  // findFirst (not findUnique) so the public-eligibility predicate is applied:
+  // a non-public provider (UNVERIFIED/PENDING/REJECTED/SUSPENDED, or inactive
+  // backing user) resolves to null → callers return a safe 404.
+  const row = await prisma.provider.findFirst({
+    where: { id, ...PUBLIC_PROVIDER_WHERE },
     select: PUBLIC_PROFILE_SELECT,
   });
   if (!row) return null;

@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildProviderListWhere,
   buildProviderListOrderBy,
+  PUBLIC_PROVIDER_WHERE,
 } from "../src/lib/providers/query";
 import type { ProviderFilters } from "../src/lib/providers/types";
 
@@ -95,9 +96,13 @@ describe("buildProviderListOrderBy", () => {
     expect(o[0]).toEqual({ createdAt: "desc" });
   });
 
-  it("trust → completedJobsCount desc as a fetch hint", () => {
+  it("trust → vouch-count desc as the scan-window hint (NOT completedJobsCount)", () => {
     const o = buildProviderListOrderBy("trust");
-    expect(o[0]).toEqual({ completedJobsCount: "desc" });
+    // completedJobsCount is unproven and must not shape ranking; the hint is a
+    // provenance-backed signal (vouch count) instead.
+    expect(o[0]).toEqual({ vouchesReceived: { _count: "desc" } });
+    const serialized = JSON.stringify(o);
+    expect(serialized).not.toContain("completedJobsCount");
   });
 
   it("every order chain ends with a stable id tiebreaker", () => {
@@ -106,5 +111,14 @@ describe("buildProviderListOrderBy", () => {
       const o = buildProviderListOrderBy(s);
       expect(o[o.length - 1]).toEqual({ id: "asc" });
     }
+  });
+});
+
+describe("PUBLIC_PROVIDER_WHERE", () => {
+  it("requires VERIFIED listing AND an ACTIVE backing user", () => {
+    expect(PUBLIC_PROVIDER_WHERE).toEqual({
+      verificationStatus: "VERIFIED",
+      user: { is: { status: "ACTIVE" } },
+    });
   });
 });

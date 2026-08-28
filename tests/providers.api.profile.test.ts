@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const dbState = {
-  findUniqueCalls: [] as Array<{ where: { id: string } }>,
+  findFirstCalls: [] as Array<{ where: Record<string, unknown> }>,
   row: null as null | {
     id: string;
     displayName: string;
@@ -20,7 +20,6 @@ const dbState = {
     hourlyRate: number;
     verificationStatus: "VERIFIED" | "UNVERIFIED";
     responseTimeAvgMin: number | null;
-    completedJobsCount: number;
     videoIntroUrl: string | null;
     skills: { skillLabelJa: string; category: { slug: string } }[];
     languages: { language: string }[];
@@ -38,8 +37,10 @@ const dbState = {
 vi.mock("../src/lib/db", () => ({
   prisma: {
     provider: {
-      findUnique: async (args: { where: { id: string } }) => {
-        dbState.findUniqueCalls.push(args);
+      // Route now uses findFirst so the public-eligibility predicate can be
+      // ANDed into the where clause.
+      findFirst: async (args: { where: Record<string, unknown> }) => {
+        dbState.findFirstCalls.push(args);
         return dbState.row;
       },
     },
@@ -54,7 +55,7 @@ function makeReq(): Request {
 }
 
 beforeEach(() => {
-  dbState.findUniqueCalls = [];
+  dbState.findFirstCalls = [];
   dbState.row = {
     id: "p-arun",
     displayName: "Arun Perera",
@@ -64,7 +65,6 @@ beforeEach(() => {
     hourlyRate: 3500,
     verificationStatus: "VERIFIED",
     responseTimeAvgMin: 60,
-    completedJobsCount: 156,
     videoIntroUrl: null,
     skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],
     languages: [{ language: "ja" }, { language: "en" }],
@@ -109,6 +109,9 @@ const FORBIDDEN_FIELDS = [
   "documentNumber",
   "verificationNotes",
   "internalNotes",
+  // Raw moderation enum and unproven counter must never reach public output.
+  "verificationStatus",
+  "completedJobsCount",
 ];
 
 // Walks objects and arrays asserting no key matches the forbidden list.
@@ -136,7 +139,19 @@ describe("GET /api/providers/[id]", () => {
     const body = (await res.json()) as ProviderProfileResponse;
     expect(body.provider.id).toBe("p-arun");
     expect(body.provider.vouches.length).toBe(1);
-    expect(body.provider.trust.scoreVersion).toBe(1);
+    expect(body.provider.trust.scoreVersion).toBe(2);
+    expect(body.provider.profileListing.status).toBe("approved");
+    expect(body.provider).not.toHaveProperty("verificationStatus");
+    expect(body.provider).not.toHaveProperty("completedJobsCount");
+  });
+
+  it("applies the public-eligibility predicate (VERIFIED + ACTIVE user) to the lookup", async () => {
+    await GET(makeReq(), { params: Promise.resolve({ id: "p-arun" }) });
+    expect(dbState.findFirstCalls.length).toBe(1);
+    const where = dbState.findFirstCalls[0].where;
+    expect(where.id).toBe("p-arun");
+    expect(where.verificationStatus).toBe("VERIFIED");
+    expect(where.user).toEqual({ is: { status: "ACTIVE" } });
   });
 
   it("returns 404 when provider doesn't exist", async () => {
@@ -151,13 +166,13 @@ describe("GET /api/providers/[id]", () => {
     const huge = "x".repeat(500);
     const res = await GET(makeReq(), { params: Promise.resolve({ id: huge }) });
     expect(res.status).toBe(404);
-    expect(dbState.findUniqueCalls.length).toBe(0);
+    expect(dbState.findFirstCalls.length).toBe(0);
   });
 
   it("returns 404 without hitting the DB for empty id", async () => {
     const res = await GET(makeReq(), { params: Promise.resolve({ id: "" }) });
     expect(res.status).toBe(404);
-    expect(dbState.findUniqueCalls.length).toBe(0);
+    expect(dbState.findFirstCalls.length).toBe(0);
   });
 
   it("vouches expose exactly { id, voucherDisplayName } — no note, no source, no userId, no timestamps", async () => {

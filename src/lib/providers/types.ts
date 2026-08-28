@@ -6,8 +6,6 @@
 // Trust scores are versioned (`scoreVersion`) so we can evolve the formula
 // without ambiguity in stored snapshots or client-rendered values.
 
-import type { ProviderVerificationStatus } from "@prisma/client";
-
 export const ALLOWED_SORTS = [
   "trust",
   "rate_asc",
@@ -33,7 +31,7 @@ export type TrustSnapshot = {
   reviewCount: number;
   avgRating: number | null; // 1..5, null when no reviews
   score: number; // 0..100, integer
-  scoreVersion: 1;
+  scoreVersion: 2;
 };
 
 export type ServiceAreaPublic = {
@@ -48,15 +46,18 @@ export type ProviderListItem = {
   originCountry: string | null;
   bio: string | null;
   hourlyRate: number;
-  verificationStatus: ProviderVerificationStatus;
   responseTimeAvgMin: number | null;
-  completedJobsCount: number;
   videoIntroUrl: string | null;
   categorySlugs: string[];
   languages: string[];
   serviceAreas: ServiceAreaPublic[];
   skillsJa: string[];
   trust: TrustSnapshot;
+  // Narrow, collapsed public listing-approval status. This is the ONLY public
+  // surface for Provider.verificationStatus — the raw moderation enum is never
+  // exposed. "not_approved" collapses UNVERIFIED/REJECTED/SUSPENDED so internal
+  // moderation state cannot be inferred.
+  profileListing: { status: ProfileListingStatus };
 };
 
 // Public vouch shape: display name only.
@@ -144,10 +145,12 @@ export type TrustPassport = {
     idCheck: IdCheckStatus; // always "unavailable"
   };
 
-  // Level 4 — skill evidence. Only completedJobsCount is real today.
-  // Certificates and portfolio are explicitly "unavailable" with count 0.
+  // Level 4 — skill evidence. No provenance-backed skill evidence exists in
+  // v0. completedJobsCount was removed: it had no completed-Booking provenance
+  // and must not be presented publicly as earned/platform-recorded evidence
+  // until that provenance exists. Certificates and portfolio are explicitly
+  // "unavailable" with count 0.
   skillEvidence: {
-    completedJobsCount: number;
     certificates: { status: "unavailable"; count: 0 };
     portfolio: { status: "unavailable"; count: 0 };
   };

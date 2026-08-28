@@ -73,7 +73,6 @@ const baseRow: ProviderListRow = {
   hourlyRate: 3500,
   verificationStatus: "VERIFIED",
   responseTimeAvgMin: 60,
-  completedJobsCount: 156,
   videoIntroUrl: null,
   skills: [
     { skillLabelJa: "水道修理", category: { slug: "repair" } },
@@ -98,9 +97,19 @@ describe("serializePublicProvider", () => {
     expect(out.trust.vouchCount).toBe(8);
     expect(out.trust.reviewCount).toBe(3);
     expect(out.trust.avgRating).toBeCloseTo(4.7, 1);
-    expect(out.trust.scoreVersion).toBe(1);
+    expect(out.trust.scoreVersion).toBe(2);
     expect(out.trust.score).toBeGreaterThan(0);
     expect(out.trust.score).toBeLessThanOrEqual(100);
+    // Narrow derived listing status is exposed; raw moderation enum is not.
+    expect(out.profileListing.status).toBe("approved");
+  });
+
+  it("does NOT expose raw verificationStatus or unproven completedJobsCount", () => {
+    const out = serializePublicProvider(baseRow);
+    expect(out).not.toHaveProperty("verificationStatus");
+    expect(out).not.toHaveProperty("completedJobsCount");
+    // The only public surface for verificationStatus is the collapsed status.
+    expect(Object.keys(out.profileListing)).toEqual(["status"]);
   });
 
   it("does not expose forbidden fields at the top level", () => {

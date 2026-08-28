@@ -7,6 +7,18 @@
 import type { Prisma } from "@prisma/client";
 import type { ProviderFilters, ProviderSort } from "./types";
 
+// Single source of truth for "may this provider be shown / contacted by the
+// public?". A provider is public only when its listing is approved
+// (verificationStatus === VERIFIED) AND its backing user account is ACTIVE
+// (not SUSPENDED/DEACTIVATED). Every public read path — list, profile, count,
+// and conversation-start provider lookup — MUST compose this predicate so the
+// surfaces cannot drift. Do not inline `verificationStatus: "VERIFIED"`
+// anywhere else; reuse this.
+export const PUBLIC_PROVIDER_WHERE: Prisma.ProviderWhereInput = {
+  verificationStatus: "VERIFIED",
+  user: { is: { status: "ACTIVE" } },
+};
+
 export function buildProviderListWhere(f: ProviderFilters): Prisma.ProviderWhereInput {
   const and: Prisma.ProviderWhereInput[] = [];
 
@@ -58,8 +70,12 @@ export function buildProviderListOrderBy(
     case "trust":
     default:
       // Trust requires post-aggregation by computed score; the service layer
-      // re-sorts in memory. We hint with completedJobsCount so the pre-sort
-      // window roughly aligns with the final order.
-      return [{ completedJobsCount: "desc" }, { id: "asc" }];
+      // re-sorts in memory. The DB orderBy here only shapes the deterministic
+      // scan window. We hint with vouch count (a provenance-backed signal that
+      // contributes to the score) so the window roughly aligns with the final
+      // order. completedJobsCount is deliberately NOT used — it is unproven
+      // demo data and must not influence ranking until backed by completed
+      // Booking provenance.
+      return [{ vouchesReceived: { _count: "desc" } }, { id: "asc" }];
   }
 }

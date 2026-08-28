@@ -22,6 +22,12 @@ import type {
   TrustPassport,
 } from "./types";
 
+// `verificationStatus` is read INTERNALLY here to compute the trust score and
+// the narrow public `profileListing.status`. It is NEVER copied onto public
+// output (see serializePublicProvider) — exposing the raw moderation enum
+// would leak PENDING/REJECTED/SUSPENDED states. `completedJobsCount` is no
+// longer selected at all: it is unproven demo data, removed from every public
+// surface (output, score, sort) until completed-Booking provenance exists.
 export type ProviderListRow = {
   id: string;
   displayName: string;
@@ -31,7 +37,6 @@ export type ProviderListRow = {
   hourlyRate: number;
   verificationStatus: ProviderVerificationStatus;
   responseTimeAvgMin: number | null;
-  completedJobsCount: number;
   videoIntroUrl: string | null;
   skills: { skillLabelJa: string; category: { slug: string } }[];
   languages: { language: string }[];
@@ -71,7 +76,6 @@ export function serializePublicProvider(p: ProviderListRow): ProviderListItem {
   const score = computeTrustScore({
     verificationStatus: p.verificationStatus,
     vouchCount,
-    completedJobsCount: p.completedJobsCount,
     avgRating,
   });
   const categorySlugs = Array.from(
@@ -85,9 +89,7 @@ export function serializePublicProvider(p: ProviderListRow): ProviderListItem {
     originCountry: p.originCountry,
     bio: p.bio,
     hourlyRate: p.hourlyRate,
-    verificationStatus: p.verificationStatus,
     responseTimeAvgMin: p.responseTimeAvgMin,
-    completedJobsCount: p.completedJobsCount,
     videoIntroUrl: p.videoIntroUrl,
     categorySlugs,
     languages: p.languages.map((l) => l.language),
@@ -103,6 +105,7 @@ export function serializePublicProvider(p: ProviderListRow): ProviderListItem {
       score,
       scoreVersion: TRUST_SCORE_VERSION,
     },
+    profileListing: { status: profileListingStatusFor(p.verificationStatus) },
   };
 }
 
@@ -172,7 +175,6 @@ export function buildTrustPassport(p: ProviderProfileRow): TrustPassport {
       idCheck: "unavailable",
     },
     skillEvidence: {
-      completedJobsCount: p.completedJobsCount,
       certificates: { status: "unavailable", count: 0 },
       portfolio: { status: "unavailable", count: 0 },
     },

@@ -10,7 +10,8 @@
 //   - 404 provider not found
 //   - 403 self-conversation (provider.userId === caller user.id)
 //   - existing ACTIVE conversation → { created: false }, no new row written
-//   - ARCHIVED/BLOCKED conversations do not count as reuse → creates new
+//   - ARCHIVED conversation does not count as reuse → creates new
+//   - BLOCKED conversation or Block row (either direction) → generic 403, no row
 //   - no active conversation → creates with requestId:null, status:ACTIVE
 //   - findFirst receives exact ACTIVE lookup shape
 //   - $transaction called with Serializable isolation level
@@ -56,6 +57,11 @@ type TxState = {
 
 const dbState = {
   provider: null as null | { id: string; userId: string },
+  // Block guard state (checked before the find-or-create transaction).
+  block: null as null | { id: string },
+  blockWhereArgs: [] as Array<Record<string, unknown>>,
+  blockedConversation: null as null | { id: string },
+  blockedConvWhereArgs: [] as Array<Record<string, unknown>>,
   tx: {
     existingActiveConversation: null,
     createdConversations: [],
@@ -97,11 +103,27 @@ function makeTxMock(txState: TxState) {
 vi.mock("../src/lib/db", () => ({
   prisma: {
     provider: {
-      findUnique: async ({ where }: { where: { id: string } }) => {
+      // Route uses findFirst so the public-eligibility predicate can be ANDed
+      // into the where; the mock matches on the id facet only.
+      findFirst: async ({ where }: { where: { id: string } }) => {
         if (dbState.provider && dbState.provider.id === where.id) {
           return dbState.provider;
         }
         return null;
+      },
+    },
+    block: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        dbState.blockWhereArgs.push(where);
+        return dbState.block;
+      },
+    },
+    conversation: {
+      // Top-level BLOCKED-conversation lookup (the find-or-create reuse query
+      // lives inside the transaction mock below, not here).
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        dbState.blockedConvWhereArgs.push(where);
+        return dbState.blockedConversation;
       },
     },
     $transaction: async (
@@ -159,6 +181,10 @@ function makeBadJsonReq(): Request {
 beforeEach(() => {
   session.user = { id: "user-customer", email: "customer@test.com" };
   dbState.provider = { id: "prov-1", userId: "user-provider" };
+  dbState.block = null;
+  dbState.blockWhereArgs = [];
+  dbState.blockedConversation = null;
+  dbState.blockedConvWhereArgs = [];
   dbState.tx.existingActiveConversation = null;
   dbState.tx.createdConversations = [];
   dbState.tx.findFirstArgs = [];
@@ -266,17 +292,74 @@ describe("POST /api/conversations", () => {
     expect(dbState.tx.createdConversations.length).toBe(0);
   });
 
-  // ── Find-or-create: ARCHIVED/BLOCKED invisible ────────────────────────────
+  // ── Find-or-create: ARCHIVED invisible (no block) ─────────────────────────
 
-  it("creates a new conversation when no ACTIVE conversation exists (ARCHIVED/BLOCKED not counted)", async () => {
+  it("creates a new conversation when only an ARCHIVED conversation exists (no block present)", async () => {
     // existingActiveConversation null simulates the ACTIVE status filter
-    // returning nothing — ARCHIVED/BLOCKED rows would be filtered out in SQL.
+    // returning nothing — an ARCHIVED row would be filtered out in SQL. With no
+    // block and no BLOCKED conversation, a fresh ACTIVE conversation is created.
     dbState.tx.existingActiveConversation = null;
     const res = await POST(makeReq({ providerId: "prov-1" }));
     expect(res.status).toBe(200);
     const json = (await res.json()) as { conversationId: string; created: boolean };
     expect(json.created).toBe(true);
     expect(dbState.tx.createdConversations.length).toBe(1);
+  });
+
+  // ── Block enforcement ─────────────────────────────────────────────────────
+
+  it("a BLOCKED conversation prevents creating a replacement ACTIVE conversation (403, no row)", async () => {
+    dbState.blockedConversation = { id: "conv-blocked" };
+    const res = await POST(makeReq({ providerId: "prov-1" }));
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("forbidden");
+    expect(dbState.tx.createdConversations.length).toBe(0);
+    expect(dbState.txCallCount).toBe(0); // never entered the transaction
+  });
+
+  it("a Block row (customer→provider) returns 403 and creates no conversation", async () => {
+    dbState.block = { id: "blk-1" };
+    const res = await POST(makeReq({ providerId: "prov-1" }));
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("forbidden");
+    expect(dbState.tx.createdConversations.length).toBe(0);
+    expect(dbState.txCallCount).toBe(0);
+  });
+
+  it("checks blocks in BOTH directions (customer↔provider users)", async () => {
+    dbState.block = { id: "blk-1" };
+    await POST(makeReq({ providerId: "prov-1" }));
+    // The block lookup must OR both directions over the two user ids.
+    const where = dbState.blockWhereArgs[0] as {
+      OR: Array<{ blockerId: string; blockedId: string }>;
+    };
+    expect(where.OR).toEqual(
+      expect.arrayContaining([
+        { blockerId: "user-customer", blockedId: "user-provider" },
+        { blockerId: "user-provider", blockedId: "user-customer" },
+      ]),
+    );
+  });
+
+  it("the BLOCKED-conversation lookup is scoped to this customer+provider", async () => {
+    dbState.blockedConversation = { id: "conv-blocked" };
+    await POST(makeReq({ providerId: "prov-1" }));
+    expect(dbState.blockedConvWhereArgs[0]).toMatchObject({
+      customerId: "user-customer",
+      providerId: "prov-1",
+      status: "BLOCKED",
+    });
+  });
+
+  it("the 403 response is generic and does not reveal who blocked whom", async () => {
+    dbState.block = { id: "blk-1" };
+    const res = await POST(makeReq({ providerId: "prov-1" }));
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(JSON.stringify(json)).not.toContain("user-provider");
+    expect(JSON.stringify(json)).not.toContain("user-customer");
+    expect(JSON.stringify(json)).not.toMatch(/block/i);
+    // No leak of which direction or mechanism caused the refusal.
+    expect(json.message).toBe("Contact is unavailable.");
   });
 
   // ── New conversation shape ────────────────────────────────────────────────

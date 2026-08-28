@@ -15,6 +15,7 @@ type AuditAction =
   | "message.send"
   | "conversation.created"
   | "conversation.reused"
+  | "conversation.blocked"
   | "auth.signin_request"
   | "report.filed"
   | "block.created"

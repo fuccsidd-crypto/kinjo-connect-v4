@@ -31,7 +31,6 @@ const dbState = {
     hourlyRate: number;
     verificationStatus: "VERIFIED" | "UNVERIFIED";
     responseTimeAvgMin: number | null;
-    completedJobsCount: number;
     videoIntroUrl: string | null;
     skills: { skillLabelJa: string; category: { slug: string } }[];
     languages: { language: string }[];
@@ -73,7 +72,6 @@ function row(over: Partial<(typeof dbState.rows)[number]>): (typeof dbState.rows
     hourlyRate: over.hourlyRate ?? 3000,
     verificationStatus: over.verificationStatus ?? "VERIFIED",
     responseTimeAvgMin: over.responseTimeAvgMin ?? 60,
-    completedJobsCount: over.completedJobsCount ?? 0,
     videoIntroUrl: over.videoIntroUrl ?? null,
     skills: over.skills ?? [],
     languages: over.languages ?? [],
@@ -90,7 +88,6 @@ beforeEach(() => {
       id: "p-arun",
       displayName: "Arun",
       hourlyRate: 3500,
-      completedJobsCount: 156,
       verificationStatus: "VERIFIED",
       _count: { vouchesReceived: 8, reviewsReceived: 0 },
       skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],
@@ -100,7 +97,6 @@ beforeEach(() => {
       id: "p-yuki",
       displayName: "Yuki",
       hourlyRate: 2500,
-      completedJobsCount: 198,
       verificationStatus: "VERIFIED",
       _count: { vouchesReceived: 9, reviewsReceived: 0 },
       skills: [{ skillLabelJa: "英語指導", category: { slug: "tutor" } }],
@@ -110,7 +106,6 @@ beforeEach(() => {
       id: "p-kenji",
       displayName: "Kenji",
       hourlyRate: 4000,
-      completedJobsCount: 312,
       verificationStatus: "VERIFIED",
       _count: { vouchesReceived: 15, reviewsReceived: 0 },
       skills: [{ skillLabelJa: "大工仕事", category: { slug: "repair" } }],
@@ -143,6 +138,9 @@ describe("GET /api/providers", () => {
       "createdAt",
       "updatedAt",
       "source",
+      // Raw moderation enum and unproven counter must never reach public output.
+      "verificationStatus",
+      "completedJobsCount",
     ];
     // Walk every item and any nested object/array; catches leaks at any depth.
     const walk = (value: unknown, path: string): void => {
@@ -162,11 +160,21 @@ describe("GET /api/providers", () => {
     walk(body.items, "$.items");
   });
 
-  it("each item carries trust.scoreVersion = 1", async () => {
+  it("each item carries trust.scoreVersion = 2", async () => {
     const res = await GET(makeReq());
     const body = (await res.json()) as ProvidersListResponse;
     for (const item of body.items) {
-      expect(item.trust.scoreVersion).toBe(1);
+      expect(item.trust.scoreVersion).toBe(2);
+    }
+  });
+
+  it("each item exposes the narrow profileListing status, not the raw enum", async () => {
+    const res = await GET(makeReq());
+    const body = (await res.json()) as ProvidersListResponse;
+    for (const item of body.items) {
+      expect(item.profileListing.status).toBe("approved");
+      expect(item).not.toHaveProperty("verificationStatus");
+      expect(item).not.toHaveProperty("completedJobsCount");
     }
   });
 
@@ -194,20 +202,43 @@ describe("GET /api/providers", () => {
     expect(body.filters.q?.length ?? 0).toBeLessThanOrEqual(80);
   });
 
+  // The list where is now [PUBLIC_PROVIDER_WHERE, buildProviderListWhere(...)].
+  // The user filters live in the nested buildProviderListWhere block (the outer
+  // element that itself carries an `AND` array).
+  function filterClauses(where: unknown): Array<Record<string, unknown>> {
+    const outer = (where as { AND?: Array<Record<string, unknown>> }).AND ?? [];
+    const block = outer.find((c) => Array.isArray((c as { AND?: unknown }).AND)) as
+      | { AND: Array<Record<string, unknown>> }
+      | undefined;
+    return block?.AND ?? [];
+  }
+
+  it("public eligibility predicate is ANDed into the list where", async () => {
+    await GET(makeReq());
+    const where = dbState.findManyCalls[0]?.where as { AND: Array<Record<string, unknown>> };
+    expect(
+      where.AND.some(
+        (c) =>
+          c.verificationStatus === "VERIFIED" &&
+          JSON.stringify(c.user) === JSON.stringify({ is: { status: "ACTIVE" } }),
+      ),
+    ).toBe(true);
+  });
+
   it("category filter reaches Prisma as skills.some.category.slug", async () => {
     await GET(makeReq("category=repair"));
-    const where = dbState.findManyCalls[0]?.where as {
-      AND: { skills?: { some: { category: { slug: string } } } }[];
-    };
-    expect(where.AND.some((c) => c.skills?.some.category.slug === "repair")).toBe(true);
+    const clauses = filterClauses(dbState.findManyCalls[0]?.where) as {
+      skills?: { some: { category: { slug: string } } };
+    }[];
+    expect(clauses.some((c) => c.skills?.some.category.slug === "repair")).toBe(true);
   });
 
   it("language filter reaches Prisma as languages.some.language", async () => {
     await GET(makeReq("language=en"));
-    const where = dbState.findManyCalls[0]?.where as {
-      AND: { languages?: { some: { language: string } } }[];
-    };
-    expect(where.AND.some((c) => c.languages?.some.language === "en")).toBe(true);
+    const clauses = filterClauses(dbState.findManyCalls[0]?.where) as {
+      languages?: { some: { language: string } };
+    }[];
+    expect(clauses.some((c) => c.languages?.some.language === "en")).toBe(true);
   });
 
   it("rate_asc sort orders by hourlyRate asc + id tiebreaker", async () => {

@@ -142,7 +142,7 @@ export function ProviderCard({ provider }: { provider: ProviderListItem }) {
       <div style={{ marginTop: 12 }}>
         <TrustMeter
           trust={provider.trust}
-          verificationStatus={provider.verificationStatus}
+          listingStatus={provider.profileListing.status}
           compact
         />
       </div>

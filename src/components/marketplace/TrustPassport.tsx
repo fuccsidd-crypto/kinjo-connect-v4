@@ -18,11 +18,13 @@ import type { TrustPassport, TrustEvidenceStatus } from "@/lib/providers/types";
 //   approved — profile/listing approval ONLY. Blue tone — visually distinct
 //              from "verified" so listing-approval is not mistaken for
 //              identity verification or Kinjo trust review.
-//   earned   — platform-recorded counts (completed Kinjo jobs). Amber tone.
-//              NOT self-declared — the platform produced this number.
 //   declared — self-declared profile info (service area listed). Neutral.
 //   muted    — not_provided / unavailable. Lightest tone, no claim.
-type Tone = "verified" | "approved" | "earned" | "declared" | "muted";
+//
+// NOTE: there is deliberately no "earned" tone. Completed-job counts were
+// removed from the public passport — no provenance-backed "platform recorded"
+// evidence exists in v0, so the affordance that implied it is gone too.
+type Tone = "verified" | "approved" | "declared" | "muted";
 
 function toneFor(status: TrustEvidenceStatus): Tone {
   if (status === "verified") return "verified";
@@ -49,8 +51,6 @@ function Pill({ tone, label }: { tone: Tone; label: string }) {
     // Approved (profile listing) — distinct blue so it doesn't read as
     // "identity verified" or "trusted".
     approved: { bg: "#E8EEF8", fg: "#2A4A7F", dot: "#3A6AC4" },
-    // Earned (completed Kinjo jobs) — amber, platform-recorded count.
-    earned: { bg: "#FBF1DC", fg: "#8A5A1F", dot: "#C28C2C" },
     declared: { bg: "#F2F4F6", fg: "#4A5568", dot: "#A0AEC0" },
     muted: { bg: "#F7F8FA", fg: "#A0AEC0", dot: "#CBD5E0" },
   };
@@ -142,17 +142,8 @@ function profileListingPill(
   return { tone: "muted", labelJa: "プロフィール未承認" };
 }
 
-function completedJobsPill(count: number): { tone: Tone; labelJa: string } {
-  // Earned/platform evidence — NOT self-declared. The platform recorded
-  // these completions. A neutral muted tone when there are no completions
-  // yet (avoid implying the provider failed to do something).
-  if (count <= 0) return { tone: "muted", labelJa: "実績なし" };
-  return { tone: "earned", labelJa: `実績 ${count}件` };
-}
-
 export function TrustPassport({ passport }: { passport: TrustPassport }) {
   const listing = profileListingPill(passport.profileListing.status);
-  const jobs = completedJobsPill(passport.skillEvidence.completedJobsCount);
 
   return (
     <section
@@ -215,15 +206,10 @@ export function TrustPassport({ passport }: { passport: TrustPassport }) {
       />
 
       {/* Level 4 — Skill evidence.
-          Completed Kinjo jobs are EARNED platform-recorded counts — not
-          self-declared. Render with the dedicated `earned` tone so this
-          row reads differently from the self-declared service-area row. */}
-      <Row
-        labelJa="Kinjo完了案件"
-        labelEn="Completed Kinjo jobs"
-        pillOverride={jobs}
-        detail={`${passport.skillEvidence.completedJobsCount}件（プラットフォーム記録）`}
-      />
+          The "Completed Kinjo jobs" row was removed: the underlying counter
+          has no completed-Booking provenance, so it cannot be presented as
+          earned/platform-recorded evidence. It returns only when backed by
+          real completed bookings. */}
       <Row
         labelJa="資格・ライセンス"
         labelEn="Certificates / licenses"

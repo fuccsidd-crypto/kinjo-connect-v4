@@ -136,9 +136,9 @@ export default async function ProviderProfilePage({
               {responseLabel && (
                 <span style={{ fontSize: 12, color: "#718096" }}>{responseLabel}</span>
               )}
-              <span style={{ fontSize: 12, color: "#718096" }}>
-                対応実績 {profile.completedJobsCount}件
-              </span>
+              {/* "対応実績 N件" (completed-jobs count) intentionally removed:
+                  the underlying counter has no completed-Booking provenance, so
+                  it must not be shown publicly as earned evidence until it does. */}
             </div>
           </div>
         </div>
@@ -159,7 +159,7 @@ export default async function ProviderProfilePage({
         <div style={{ marginTop: 14 }}>
           <TrustMeter
             trust={profile.trust}
-            verificationStatus={profile.verificationStatus}
+            listingStatus={profile.profileListing.status}
           />
         </div>
 

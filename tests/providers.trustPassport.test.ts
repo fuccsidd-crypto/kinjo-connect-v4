@@ -24,7 +24,6 @@ const baseRow: ProviderProfileRow = {
   hourlyRate: 3500,
   verificationStatus: "UNVERIFIED",
   responseTimeAvgMin: 60,
-  completedJobsCount: 0,
   videoIntroUrl: null,
   skills: [],
   languages: [],
@@ -54,7 +53,9 @@ describe("buildTrustPassport — defaults & shape", () => {
     expect(tp.contact.phoneVerified).toBe("not_provided");
     expect(tp.localPresence.serviceAreaListed).toBe("not_provided");
     expect(tp.identity.idCheck).toBe("unavailable");
-    expect(tp.skillEvidence.completedJobsCount).toBe(0);
+    // completedJobsCount was removed from the passport — no earned/platform
+    // evidence exists until backed by completed bookings.
+    expect(tp.skillEvidence).not.toHaveProperty("completedJobsCount");
     expect(tp.skillEvidence.certificates).toEqual({ status: "unavailable", count: 0 });
     expect(tp.skillEvidence.portfolio).toEqual({ status: "unavailable", count: 0 });
     expect(tp.kinjoReview.status).toBe("unavailable");
@@ -133,17 +134,15 @@ describe("buildTrustPassport — anti-overclaim invariants", () => {
     const tp = buildTrustPassport({
       ...baseRow,
       verificationStatus: "VERIFIED",
-      completedJobsCount: 9999,
     });
     expect(tp.skillEvidence.certificates).toEqual({ status: "unavailable", count: 0 });
     expect(tp.skillEvidence.portfolio).toEqual({ status: "unavailable", count: 0 });
   });
 
-  it("completedJobsCount passes through but does NOT imply identity check", () => {
-    const tp = buildTrustPassport({ ...baseRow, completedJobsCount: 250 });
-    expect(tp.skillEvidence.completedJobsCount).toBe(250);
-    expect(tp.identity.idCheck).toBe("unavailable");
-    expect(tp.kinjoReview.status).toBe("unavailable");
+  it("skillEvidence carries no completedJobsCount and renders no earned-jobs claim", () => {
+    const tp = buildTrustPassport({ ...baseRow, verificationStatus: "VERIFIED" });
+    expect(tp.skillEvidence).not.toHaveProperty("completedJobsCount");
+    expect(Object.keys(tp.skillEvidence).sort()).toEqual(["certificates", "portfolio"]);
   });
 });
 
@@ -212,7 +211,6 @@ describe("trustPassport — recursive privacy walk (exact-key matching)", () => 
     const tp = buildTrustPassport({
       ...baseRow,
       verificationStatus: "VERIFIED",
-      completedJobsCount: 156,
       serviceAreas: [{ prefecture: "神奈川県", city: "海老名市" }],
       languages: [{ language: "ja" }, { language: "en" }],
       skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],
@@ -252,7 +250,6 @@ describe("serializePublicProviderProfile — anti-overclaim wording", () => {
   const richRow: ProviderProfileRow = {
     ...baseRow,
     verificationStatus: "VERIFIED",
-    completedJobsCount: 156,
     serviceAreas: [{ prefecture: "神奈川県", city: "海老名市" }],
     languages: [{ language: "ja" }, { language: "en" }],
     skills: [{ skillLabelJa: "水道修理", category: { slug: "repair" } }],

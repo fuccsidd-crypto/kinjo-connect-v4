@@ -4,20 +4,20 @@
 // that promise honest in copy. Scores below the verified threshold show a
 // neutral color; verified+strong scores fill warm green.
 
-import type { TrustSnapshot } from "@/lib/providers/types";
-import type { ProviderVerificationStatus } from "@prisma/client";
+import type { ProfileListingStatus, TrustSnapshot } from "@/lib/providers/types";
 
 export function TrustMeter({
   trust,
-  verificationStatus,
+  listingStatus,
   compact = false,
 }: {
   trust: TrustSnapshot;
-  verificationStatus: ProviderVerificationStatus;
+  // Narrow public listing-approval status — NOT the raw moderation enum.
+  listingStatus: ProfileListingStatus;
   compact?: boolean;
 }) {
   const pct = Math.max(0, Math.min(100, trust.score));
-  const verified = verificationStatus === "VERIFIED";
+  const verified = listingStatus === "approved";
   const fill = verified ? "#2D9F6F" : "#A0AEC0";
 
   return (

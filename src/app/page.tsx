@@ -15,6 +15,7 @@ import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth-helpers";
 import { parseProviderFilters } from "@/lib/providers/filters";
 import { listPublicProviders } from "@/lib/providers/service";
+import { PUBLIC_PROVIDER_WHERE } from "@/lib/providers/query";
 import type { ProviderListItem } from "@/lib/providers/types";
 import { ProviderCard } from "@/components/marketplace/ProviderCard";
 import { CategoryPills } from "@/components/marketplace/CategoryPills";
@@ -61,7 +62,9 @@ export default async function HomePage({
   // empty/zero so the page still renders.
   const [categories, totalProviders, totalVouches] = await Promise.all([
     prisma.category.findMany({ orderBy: { slug: "asc" } }).catch(() => []),
-    prisma.provider.count().catch(() => 0),
+    // Public hero count must exclude hidden providers (unapproved listing or
+    // inactive backing user), matching the gated list/profile surfaces.
+    prisma.provider.count({ where: PUBLIC_PROVIDER_WHERE }).catch(() => 0),
     prisma.vouch.count().catch(() => 0),
   ]);
 
